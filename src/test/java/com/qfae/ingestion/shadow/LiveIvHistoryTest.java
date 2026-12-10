@@ -27,11 +27,19 @@ class LiveIvHistoryTest {
         assertThat(third.comparison().status()).isEqualTo("AVAILABLE");
         assertThat(third.comparison().sampleCount()).isEqualTo(2);
         assertThat(third.comparison().percentile()).isEqualTo(.5);
+        assertThat(third.comparison()).isEqualTo(LiveIvHistory.evaluate(POLICY, "policy", second.state(),
+                sample(3, 4, 4, .25, PremiumSource.MID)).comparison());
+        var sparse = LiveIvHistory.evaluate(POLICY, "policy", first.state(), sample(3, 4, 4, .25, PremiumSource.MID));
+        assertThat(sparse.comparison().valuationId()).isEqualTo(third.comparison().valuationId());
+        assertThat(sparse.comparison().evidenceId()).isNotEqualTo(third.comparison().evidenceId());
+        assertThat(third.comparison().inputValuations()).hasSize(2);
         assertThat(third.state().samples()).extracting(PointInTimeIvHistory.Sample::sourceIdentity)
                 .containsExactly(new UUID(0, 2), new UUID(0, 3));
         var earlier = LiveIvHistory.evaluate(POLICY, "policy", third.state(), sample(2, 3, 3, .30, PremiumSource.MID));
         assertThat(earlier.comparison().status()).isEqualTo("OUT_OF_ORDER");
         assertThat(earlier.state()).isNull();
+        assertThat(LiveIvHistory.retired(third.state(), POLICY, START.plusSeconds(363))).isFalse();
+        assertThat(LiveIvHistory.retired(third.state(), POLICY, START.plusSeconds(364))).isTrue();
         assertThat(LiveIvHistory.evaluate(POLICY, "policy", third.state(), sample(4, 5, 5, .30, PremiumSource.BID)).state()).isNull();
     }
 

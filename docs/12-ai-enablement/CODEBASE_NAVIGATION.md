@@ -1,5 +1,7 @@
 # Codebase navigation
 
+For immutable contract queries, inspect `ShadowChainProjection.materializeContract` and V12. For deterministic IV evidence and cache retirement, inspect `LiveIvHistory.evaluate`, `LiveIvHistory.retired`, and the worker's bounded sweep in `ChainCutCoordinator`. [Consumer contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#immutable-contract-outputs-and-observed-prefixes)
+
 Prompt 9 starts at BrokerCutAttestor, CausalCutControl, CutCapture, ChainCutCoordinator and VolatilityCutWork. The [retained source prefix contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#retained-source-prefix-contract) separates broker-visible evidence from exchange completeness.
 
 For the Batch 4 shadow lane, follow `ShadowTopology.CutCapture`, `ChainCutCoordinator.worker`, `ChainCutAnalytics.calculate` and `ShadowChainProjection.materialize`. Their [architecture](../architecture/LOW_LEVEL_DESIGN.md#batch-4-shadow-worker-boundary) identifies connected behavior and open source-completeness gates.

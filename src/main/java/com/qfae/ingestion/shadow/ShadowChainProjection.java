@@ -12,6 +12,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.listener.ContainerProperties;
+import org.springframework.kafka.listener.ConsumerAwareRebalanceListener;
 import org.springframework.kafka.listener.KafkaMessageListenerContainer;
 import org.springframework.kafka.listener.MessageListener;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -32,20 +33,109 @@ class ShadowChainProjection {
         }
         var json = ShadowConfiguration.codec(mapper);
         var transaction = new TransactionTemplate(transactionManager);
+        var projection = metrics.timer("qfae.shadow.chain.sql.transaction");
+        return listener(topic, brokers, record -> projection.record(() ->
+                transaction.executeWithoutResult(status -> materialize(jdbc, json, topic, record.key(), record.value()))));
+    }
+
+    @Bean
+    KafkaMessageListenerContainer<String, String> shadowContractProjectionListener(
+            @Value("${qfae.shadow.chain-projection-topic}") String chainTopic,
+            @Value("${qfae.shadow.bootstrap-servers}") String brokers, JdbcTemplate jdbc,
+            PlatformTransactionManager transactionManager, ObjectMapper mapper,
+            io.micrometer.core.instrument.MeterRegistry metrics) {
+        if (!chainTopic.matches("qfae-shadow[a-z0-9-]{0,35}\\.v1\\.[a-z0-9-]{1,24}\\.v2-chain")) {
+            throw new IllegalArgumentException("Expected a private QFAE shadow chain topic");
+        }
+        String topic = chainTopic.substring(0, chainTopic.length() - "v2-chain".length()) + "v2-contract";
+        var json = ShadowConfiguration.codec(mapper);
+        var transaction = new TransactionTemplate(transactionManager);
+        var projection = metrics.timer("qfae.shadow.contract.sql.transaction");
+        var container = listener(topic, brokers, record -> projection.record(() -> transaction.executeWithoutResult(status ->
+                materializeContract(jdbc, json, topic, record.partition(), record.offset(), record.key(), record.value()))));
+        container.getContainerProperties().setConsumerRebalanceListener(new ConsumerAwareRebalanceListener() {
+            @Override
+            public void onPartitionsAssigned(org.apache.kafka.clients.consumer.Consumer<?, ?> consumer,
+                                             java.util.Collection<org.apache.kafka.common.TopicPartition> partitions) {
+                var timeout = java.time.Duration.ofSeconds(2);
+                var positions = consumer.committed(java.util.Set.copyOf(partitions), timeout);
+                consumer.beginningOffsets(partitions, timeout).forEach((partition, beginning) -> {
+                    var position = positions.get(partition);
+                    consumer.seek(partition, projectionResumeOffset(jdbc, partition.topic(), partition.partition(),
+                            beginning, position == null ? null : position.offset()));
+                });
+            }
+        });
+        return container;
+    }
+
+    private static KafkaMessageListenerContainer<String, String> listener(String topic, String brokers,
+                                                                          MessageListener<String, String> handler) {
         var consumer = new DefaultKafkaConsumerFactory<String, String>(Map.of(
                 ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, brokers, ConsumerConfig.GROUP_ID_CONFIG, topic + ".jdbc-v1",
-                ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false, ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
+                ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false, ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
+                topic.endsWith(".v2-contract") ? "none" : "earliest",
                 ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed", ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 16),
                 new StringDeserializer(), new StringDeserializer());
         var properties = new ContainerProperties(topic);
         properties.setAckMode(ContainerProperties.AckMode.RECORD);
-        var projection = metrics.timer("qfae.shadow.chain.sql.transaction");
-        properties.setMessageListener((MessageListener<String, String>) record -> projection.record(() ->
-                transaction.executeWithoutResult(status -> materialize(jdbc, json, topic, record.key(), record.value()))));
+        properties.setMessageListener(handler);
         var listener = new KafkaMessageListenerContainer<>(consumer, properties);
         // An unhandled projection error must leave the failed offset available for operator recovery.
         listener.setCommonErrorHandler(new org.springframework.kafka.listener.CommonContainerStoppingErrorHandler());
         return listener;
+    }
+
+    static long projectionResumeOffset(JdbcTemplate jdbc, String topic, int partition, long beginning, Long committed) {
+        var progress = jdbc.query("""
+                SELECT projected_next_offset FROM shadow_contract_projection_progress WHERE topic = ? AND partition_id = ?
+                """, rows -> rows.next() ? rows.getLong(1) : null, topic, partition);
+        if (progress == null && committed == null) return beginning;
+        if (progress == null || committed == null || committed < beginning || committed > progress) {
+            throw new IllegalStateException("Missing or divergent shadow contract projection position");
+        }
+        return committed;
+    }
+
+    static void materializeContract(JdbcTemplate jdbc, ObjectMapper json, String topic, int partition, long offset,
+                                    String key, String payload) {
+        if (payload == null || payload.length() > 32 * 1024
+                || payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 32 * 1024) {
+            throw new IllegalArgumentException("Invalid shadow contract size");
+        }
+        ContractCutObservation event;
+        try {
+            event = json.readValue(payload, ContractCutObservation.class);
+        } catch (IOException invalid) {
+            throw new IllegalArgumentException("Cannot read shadow contract observation", invalid);
+        }
+        if (event == null || event.schemaVersion() != 2 || !"CONTRACT_ANALYTICS".equals(event.eventType())
+                || !"SHADOW".equals(event.authority()) || event.eventId() == null || event.revisionId() == null
+                || event.chainEventId() == null || event.chainRevisionId() == null || event.contractId() == null
+                || !event.contractId().toString().equals(key) || event.marketCut() == null || event.knowledgeCut() == null
+                || event.knowledgeCut().isBefore(event.marketCut()) || event.calculationConfigHash() == null
+                || event.inputKnownAt() != null && event.inputKnownAt().isAfter(event.knowledgeCut())
+                || event.contract() != null && !event.contractId().equals(event.contract().contract())
+                || event.eligibleForPointInTime() && (event.contract() == null || !"COMPLETE".equals(event.chainCompleteness()))
+                || partition < 0 || offset < 0) throw new IllegalArgumentException("Unsupported shadow contract evidence");
+        int inserted = jdbc.update("""
+                INSERT INTO shadow_contract_observation
+                    (event_id, chain_event_id, contract_id, policy_id, topic, partition_id, first_record_offset, payload)
+                VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb)) ON CONFLICT (event_id) DO NOTHING
+                """, event.eventId(), event.chainEventId(), event.contractId(), event.calculationConfigHash(),
+                topic, partition, offset, payload);
+        if (inserted == 0 && !Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM shadow_contract_observation WHERE event_id = ?
+                 AND topic = ? AND partition_id = ? AND first_record_offset <= ? AND payload = CAST(? AS jsonb))
+                """, Boolean.class, event.eventId(), topic, partition, offset, payload))) {
+            throw new IllegalStateException("Conflicting immutable shadow contract event");
+        }
+        jdbc.update("""
+                INSERT INTO shadow_contract_projection_progress (topic, partition_id, starts_at_zero, projected_next_offset)
+                VALUES (?, ?, ?, ?) ON CONFLICT (topic, partition_id) DO UPDATE
+                SET projected_next_offset = excluded.projected_next_offset
+                WHERE shadow_contract_projection_progress.projected_next_offset < excluded.projected_next_offset
+                """, topic, partition, offset == 0, Math.addExact(offset, 1));
     }
 
     static void materialize(JdbcTemplate jdbc, ObjectMapper json, String topic, String key, String payload) {

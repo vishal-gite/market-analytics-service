@@ -409,6 +409,21 @@ class ShadowFoundationTest {
             assertThat(contract.status()).isEqualTo("UNAVAILABLE");
             assertThat(contract.eligibleForPointInTime()).isFalse();
         });
+        var former = new UUID(9, 2);
+        var formerEvent = new UUID(9, 3);
+        var predecessor = new ChainCutCoordinator.RevisionHead(new UUID(9, 1),
+                java.util.Map.of(former, formerEvent), false, false, 0, 0);
+        var replacement = ChainCutCoordinator.prepare(cut.scope(), event.superseding(predecessor.eventId()),
+                cut, "contract", predecessor, java.util.Map.of(), value -> {
+                    try { return JSON.writeValueAsBytes(value); }
+                    catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
+                });
+        assertThat(replacement.stream().filter(row -> row.key().equals(former.toString()))).singleElement().satisfies(row -> {
+            var withdrawn = JSON.readValue(row.value(), ContractCutObservation.class);
+            assertThat(withdrawn.status()).isEqualTo("WITHDRAWN_FROM_SCOPE");
+            assertThat(withdrawn.supersedesContractEventId()).isEqualTo(formerEvent);
+            assertThat(withdrawn.eligibleForPointInTime()).isFalse();
+        });
     }
 
     @Test

@@ -1,5 +1,13 @@
 # Data and event contracts
 
+## Immutable contract outputs and observed prefixes
+
+V12 projects the original contract event from the private read-committed contract topic into `shadow_contract_observation`. Chain and contract projections use separate offset groups and may arrive in either order. The immutable analytical read joins the stored contract event to a unique chain head under the requested policy. The older chain-leg extraction remains available for compatibility. A missing child projection withholds the full contract record. Projection of an identical event is idempotent and conflicting content is rejected.
+
+The observed-prefix read requires the caller's read-committed exclusive Kafka position for the declared topic incarnation, partition, canonical contract, scope and policy. The caller must attest topic identity independently. The result is ordered by analytical cuts inside that observed prefix. A missing boundary, projection lag, unresolved parent, or ambiguous head withholds use. Kafka offsets do not establish when a prediction consumer saw a record in wall-clock time.
+
+The live midpoint comparison now includes a content digest over its policy, target valuation, and exactly the sorted prior valuation samples it compared. The compact input valuation IDs accompany the digest. Contract revision IDs incorporate this evidence digest, and stored predecessor IDs refer to the actual previous contract events. Analytical revision identities still distinguish different eligible inputs and policies. Fresh-epoch replay requires preserved observation and knowledge evidence to be comparable.
+
 ## Contract lifecycle and as-of reads
 
 Each accepted chain revision publishes one `CONTRACT_ANALYTICS` record for each expected member, including `MISSING_OBSERVATION` or `UNAVAILABLE` records with no leg. A present leg on a partial cut is `INELIGIBLE`. These states describe that cut and leave historical revisions intact. Same-cut evidence improvements link to the prior chain and to the prior contract event when that member was expected. A newer cut may be unavailable and must not be interpreted as a successful refresh or as retroactive annulment. Revision authority cannot be inferred from a lower coverage count. MBDC candle corrections carry their own bucket-level revision lineage separately from quote snapshots.

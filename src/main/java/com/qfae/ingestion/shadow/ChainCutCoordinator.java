@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -40,7 +41,7 @@ final class ChainCutCoordinator {
 
     record Pending(ChainCut cut, List<String> expected, List<UUID> contracts,
                    TreeMap<String, ChainCut.Capture> captures, boolean conflict, int expectedCalls) {}
-    record RevisionHead(UUID eventId, UUID revisionId, List<UUID> members, boolean eligible, boolean fenced, int observed, int usable) {
+    record RevisionHead(UUID eventId, Map<UUID, UUID> contractEvents, boolean eligible, boolean fenced, int observed, int usable) {
         boolean improves(RevisionHead previous) {
             return (!previous.eligible() || eligible) && (!previous.fenced() || fenced)
                     && observed >= previous.observed() && usable >= previous.usable()
@@ -57,6 +58,7 @@ final class ChainCutCoordinator {
             private KeyValueStore<String, byte[]> prior;
             private WindowStore<String, byte[]> revisions;
             private KeyValueStore<String, byte[]> ivHistory;
+            private String historySweepCursor;
 
             @Override
             public void init(ProcessorContext<String, byte[]> context) {
@@ -67,6 +69,7 @@ final class ChainCutCoordinator {
                 revisions = context.getStateStore(REVISIONS);
                 ivHistory = context.getStateStore(LiveIvHistory.STORE);
                 context.schedule(Duration.ofSeconds(1), PunctuationType.WALL_CLOCK_TIME, this::expire);
+                context.schedule(Duration.ofSeconds(30), PunctuationType.WALL_CLOCK_TIME, this::sweepIvHistory);
             }
 
             @Override
@@ -165,6 +168,24 @@ final class ChainCutCoordinator {
                 for (Pending active : expired) publish(active.cut().id().toString(), active, now);
             }
 
+            private void sweepIvHistory(long now) {
+                var expired = new ArrayList<String>();
+                Instant cutoff = clock.instant();
+                try (var rows = ivHistory.range(historySweepCursor, null)) {
+                    for (int count = 0; count < 128 && rows.hasNext(); count++) {
+                        var row = rows.next();
+                        if (row.key.equals(historySweepCursor)) continue;
+                        historySweepCursor = row.key;
+                        if (LiveIvHistory.retired(decode(row.value, LiveIvHistory.State.class), historyPolicy, cutoff)) {
+                            expired.add(row.key);
+                        }
+                    }
+                    if (!rows.hasNext()) historySweepCursor = null;
+                }
+                for (String key : expired) ivHistory.delete(key);
+                metrics.counter("qfae.shadow.iv-history.retired").increment(expired.size());
+            }
+
             private void publish(String key, Pending active, long now) {
                 String scope = active.cut().scope();
                 ChainCutAnalytics.Calculation calculation;
@@ -187,7 +208,7 @@ final class ChainCutCoordinator {
                 byte[] existing = revisions.fetch(revisionKey, revisionTime);
                 var last = existing == null ? null : decode(existing, RevisionHead.class);
                 var coverage = event.payload() == null ? null : event.payload().coverage();
-                var next = new RevisionHead(event.eventId(), event.revisionId(), event.expectedContracts(),
+                var next = new RevisionHead(event.eventId(), Map.of(),
                         event.eligibleForPointInTime(), coverage != null && coverage.sourcePrefixVerified(),
                         coverage == null ? 0 : coverage.observed(), coverage == null ? 0 : coverage.eligible());
                 if (last != null && (next.eventId().equals(last.eventId()) || !next.improves(last))) {
@@ -215,7 +236,16 @@ final class ChainCutCoordinator {
                     complete(key, active, now, "REJECTED", "PUBLICATION_BUDGET_OR_MEMBERSHIP");
                     return;
                 }
-                byte[] revisionBytes = encode(next);
+                var contractEvents = new java.util.HashMap<UUID, UUID>();
+                var currentMembers = java.util.Set.copyOf(event.expectedContracts());
+                for (var publication : publications) {
+                    if (publication.contractEvent() != null) {
+                        var member = UUID.fromString(publication.key());
+                        if (currentMembers.contains(member)) contractEvents.put(member, publication.contractEvent());
+                    }
+                }
+                byte[] revisionBytes = encode(new RevisionHead(next.eventId(), contractEvents, next.eligible(),
+                        next.fenced(), next.observed(), next.usable()));
                 byte[] priorBytes = calculation.next() == null ? null : encode(calculation.next());
                 // No locally recovered exception is allowed after the first forward.
                 for (var publication : publications) {
@@ -254,7 +284,7 @@ final class ChainCutCoordinator {
         };
     }
 
-    record Publication(String sink, String key, byte[] value) {}
+    record Publication(String sink, String key, byte[] value, UUID contractEvent) {}
 
     static List<Publication> prepare(String scope, ChainCutAnalytics.Envelope published, ChainCut cut,
                                      String topic, RevisionHead predecessor, Map<UUID, LiveIvHistory.Comparison> comparisons,
@@ -266,25 +296,27 @@ final class ChainCutCoordinator {
             }
         }
         var members = published.expectedContracts();
-        var priorMembers = predecessor == null ? java.util.Set.<UUID>of() : java.util.Set.copyOf(predecessor.members());
         if (members.size() > 256 || members.stream().distinct().count() != members.size()
                 || !new java.util.HashSet<>(members).containsAll(legs.keySet())) {
             throw new IllegalArgumentException("Invalid output membership");
         }
-        var publications = new ArrayList<Publication>(members.size() + 1);
+        var outputMembers = new java.util.TreeSet<>(members);
+        if (predecessor != null) outputMembers.addAll(predecessor.contractEvents().keySet());
+        if (outputMembers.size() > 512) throw new IllegalArgumentException("Invalid replacement membership");
+        var publications = new ArrayList<Publication>(outputMembers.size() + 1);
         byte[] chainBytes = encode.apply(published);
         if (chainBytes.length > 512 * 1024) throw new IllegalArgumentException("Chain output exceeds byte budget");
-        publications.add(new Publication("chain-shadow-v2", scope, chainBytes));
+        publications.add(new Publication("chain-shadow-v2", scope, chainBytes, null));
         long totalBytes = chainBytes.length;
-        for (var member : members) {
+        for (var member : outputMembers) {
             var contract = ContractCutObservation.from(published, cut, member, legs.get(member), topic,
-                    priorMembers.contains(member) ? predecessor.revisionId() : null, comparisons.get(member));
+                    predecessor == null ? null : predecessor.contractEvents().get(member), comparisons.get(member));
             byte[] bytes = encode.apply(contract);
             totalBytes += bytes.length;
             if (bytes.length > 32 * 1024 || totalBytes > 2 * 1024 * 1024) {
                 throw new IllegalArgumentException("Contract output exceeds byte budget");
             }
-            publications.add(new Publication("contract-shadow-v2", member.toString(), bytes));
+            publications.add(new Publication("contract-shadow-v2", member.toString(), bytes, contract.eventId()));
         }
         return List.copyOf(publications);
     }

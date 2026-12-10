@@ -1,5 +1,20 @@
 # Execution tracker
 
+## Prompt 10.1-R cross-service correctness
+
+Starting revisions QFAE `0190abd80b7e9f28fe790c4a39c62246ec501dba` and MBDC `b71d687e99ec9f610468795cbdced3d20a46358e`. MBDC's controlled upstream exception is published at `2967335ea98ddf0c8d930185e7fb3c05bc1e16f3`. Batch 4 remains partially implemented.
+
+| Scope | Remediation and verification boundary |
+| --- | --- |
+| A1–A4, E1–E3 | Atomic preparation and rollback remain verified. Accepted same-cut replacements now emit scoped withdrawals for removed members and link to actual prior contract event IDs. Market-source retractions, general authoritative downgrades and automatic expiry publications remain open. |
+| B1–B4, I | V12 preserves the full contract event and distinguishes analytical as-of from caller-attested Kafka observed prefixes. The new contract listener checks durable and retained positions on assignment. Isolated Kafka-to-PostgreSQL integration verified both projections and clean contract listener restart. Full historical replay, cross-topic live availability, hard-process projector failure and Service 3 deployment remain open. |
+| C1–C4 | IV comparison evidence deterministically attests the retained input set, target and policy. Contract event identity incorporates the digest. The task retires expired or inactive history in bounded batches. Authoritative IV sample correction remains open. |
+| D1–D4, G3 | MBDC records provider-token-only revisions and exposes observed-as-of specs. Existing Kafka schemas are unchanged. Automatic reference revision ingestion, exchange-effective truth and historical daily calendar/predecessor integration remain open. |
+| F1–F3, G1–G2 | Configured membership and retained-prefix boundaries remain explicit. Existing exact-cut reads remain available. Distributed multi-expiry scheduling, broader corrections and shared-cluster fencing remain open. |
+| H | Existing financial formulas were retained. Independent oracle outputs match byte-for-byte. |
+
+QFAE baseline 165 of 178 passed with 13 skips. Final combined regression passed 170 of 178 with eight skips and zero failures or errors. MBDC main baseline/final passed 882 of 883 and 883 of 884. MBDC Flink passed 101 of 101. The final ingress/fan-out smoke submitted 995.5 inputs/s and committed 1,024.3 dispositions/s at 2.25 s p99. It retained backlog and excluded analytical workload capacity. No throughput gate advanced.
+
 ## Prompt 10.1 independent review remediation
 
 Baseline `0bc4f8db57e5c3153db331f3e70aa8a1cfa2a019`. Batch 4 remains **PARTIALLY IMPLEMENTED**. This phase preserves the separate throughput acceptance gate.

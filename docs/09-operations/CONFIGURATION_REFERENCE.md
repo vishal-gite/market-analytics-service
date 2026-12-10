@@ -2,6 +2,8 @@
 
 ## Prompt 9 causal control and live volatility
 
+Apply V12 before enabling SQL projection. The opt-in shadow projection now consumes both the configured chain topic and the corresponding `v2-contract` topic. Keep both topic identities pinned and provision independent read-committed groups. A fresh contract group starts at the retained beginning. Existing contract groups refuse missing or divergent SQL or broker positions, including a committed position below retention. Observed-prefix reads require a projection beginning at offset zero. Treat offsets from a recreated topic as a different evidence namespace. The IV worker sweeps up to 128 keys per task every 30 seconds and retires expired or inactive cache entries after a five-minute recovery grace. Immutable SQL events are not purged by the sweep.
+
 For the contract lifecycle and live midpoint history, start a fresh shadow epoch. Optional `ivHistory` manifest fields are `lookbackSeconds` (default 1800, maximum 86400), `maxSamples` (default 64, maximum 128), and `minSamples` (default 5, minimum 2). The task owns the history and includes it in the changelog. Use the same manifest policy for all workers in an epoch. Apply V10 and V11 before calling their policy-scoped read functions. Keep the existing publication authority and output ACLs.
 
 Deploy the `v2-contract` topic with the other private cut topics in a fresh shadow epoch. Pin its topic UUID and restrict consumers to the approved shadow namespace. It adds one output record per observed option leg. Apply V9 for the latest-revision and fail-closed eligible SQL views. Query those views by scope and calculation policy ID.

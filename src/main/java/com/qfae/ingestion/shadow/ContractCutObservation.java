@@ -16,12 +16,14 @@ record ContractCutObservation(int schemaVersion, String eventType, UUID eventId,
                               Instant inputKnownAt, Instant durablyAvailableAt, String timeMode, String topologyEpoch,
                               String status, LiveIvHistory.Comparison ivHistory) {
     static ContractCutObservation from(ChainCutAnalytics.Envelope chain, ChainCut cut,
-                                       UUID contractId, ChainCutAnalytics.Leg leg, String topic, UUID previousRevision,
+                                       UUID contractId, ChainCutAnalytics.Leg leg, String topic, UUID previousEvent,
                                        LiveIvHistory.Comparison ivHistory) {
         var summary = chain.payload();
-        var revision = revision(chain.revisionId(), contractId);
+        var revision = CutIdentity.id("contract-shadow-revision-v3", chain.revisionId(), contractId,
+                ivHistory == null ? null : ivHistory.evidenceId());
         boolean eligible = leg != null && chain.eligibleForPointInTime();
-        String status = eligible ? "ELIGIBLE" : summary == null ? "UNAVAILABLE"
+        boolean removed = chain.expectedContracts() != null && !chain.expectedContracts().contains(contractId);
+        String status = removed ? "WITHDRAWN_FROM_SCOPE" : eligible ? "ELIGIBLE" : summary == null ? "UNAVAILABLE"
                 : leg == null ? "MISSING_OBSERVATION" : "INELIGIBLE";
         return new ContractCutObservation(2, "CONTRACT_ANALYTICS", eventId(topic, revision),
                 "CONTRACT_ANALYTICS/LIVE/" + contractId + "/" + chain.cutoffAt() + "/" + chain.knowledgeCut(),
@@ -30,12 +32,8 @@ record ContractCutObservation(int schemaVersion, String eventType, UUID eventId,
                 chain.calculatedAt(), chain.formulaVersion(), chain.calculationConfigHash(), chain.referenceSnapshotId(),
                 eligible, chain.completeness(), chain.reasons(), summary == null ? null : summary.spotContext(),
                 cut.carry(), leg, contractId, chain.revisionId(),
-                previousRevision == null ? null : eventId(topic, revision(previousRevision, contractId)),
+                previousEvent,
                 chain.inputKnownAt(), chain.durablyAvailableAt(), chain.timeMode(), chain.topologyEpoch(), status, ivHistory);
-    }
-
-    private static UUID revision(UUID chainRevision, UUID contractId) {
-        return CutIdentity.id("contract-shadow-revision-v2", chainRevision, contractId);
     }
 
     private static UUID eventId(String topic, UUID revision) {

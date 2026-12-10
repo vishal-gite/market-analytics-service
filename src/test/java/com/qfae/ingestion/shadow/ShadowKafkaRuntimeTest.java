@@ -188,6 +188,9 @@ class ShadowKafkaRuntimeTest {
                         assertThat(leg.ivHistory().status()).isEqualTo("INSUFFICIENT_HISTORY");
                     });
                     assertThat(legs.values().stream().filter(ContractCutObservation::eligibleForPointInTime)).hasSize(2);
+                    if (Boolean.getBoolean("qfae.chain.projection-test")) {
+                        verifyCommittedContractProjection(servers, cutTopics, cut, chain, legs);
+                    }
                 } finally {
                     runtime.stop();
                 }
@@ -195,6 +198,54 @@ class ShadowKafkaRuntimeTest {
         } finally {
             metrics.close();
             broker.destroy();
+        }
+    }
+
+    private static void verifyCommittedContractProjection(String brokers, ShadowTopology.CutTopics topics, ChainCut cut,
+            ChainCutAnalytics.Envelope chain, Map<UUID, ContractCutObservation> legs) throws Exception {
+        String url = System.getProperty("qfae.chain.jdbc-url", "");
+        assertThat(url).matches("jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/qfae_chain_test");
+        var root = new org.springframework.jdbc.core.JdbcTemplate(
+                new org.springframework.jdbc.datasource.DriverManagerDataSource(url, "postgres", ""));
+        String schema = "qfae_kafka_" + UUID.randomUUID().toString().replace("-", "");
+        root.execute("CREATE SCHEMA " + schema);
+        var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(url + "?currentSchema=" + schema, "postgres", "");
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(source);
+        for (String name : List.of("V7__shadow_chain_observations.sql", "V8__shadow_chain_supersession.sql",
+                "V10__shadow_chain_as_of_reads.sql", "V12__immutable_shadow_contract_observations.sql")) {
+            jdbc.execute(java.nio.file.Files.readString(Path.of("src/main/resources/db/migration", name)));
+        }
+        var transactions = new org.springframework.jdbc.datasource.DataSourceTransactionManager(source);
+        var factory = new ShadowChainProjection();
+        var registry = new SimpleMeterRegistry();
+        try {
+            var chainListener = factory.shadowChainProjectionListener(topics.observations(), brokers, jdbc, transactions, JSON, registry);
+            var contractListener = factory.shadowContractProjectionListener(topics.observations(), brokers, jdbc, transactions, JSON, registry);
+            try {
+                chainListener.start();
+                contractListener.start();
+                await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
+                    assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_chain_observation", Integer.class)).isEqualTo(2);
+                    assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_contract_observation", Integer.class)).isEqualTo(4);
+                    assertThat(jdbc.queryForList("SELECT event_id FROM shadow_contract_observation", UUID.class))
+                            .containsExactlyInAnyOrderElementsOf(legs.keySet());
+                });
+                long next = jdbc.queryForObject("SELECT projected_next_offset FROM shadow_contract_projection_progress", Long.class);
+                var visible = jdbc.queryForObject("SELECT event_id FROM shadow_contract_at_observed_prefix(?, ?, ?, ?, ?, ?)",
+                        UUID.class, topics.observations() + "|" + cut.scope(), topics.contracts(), 0, next, CALL,
+                        chain.calculationConfigHash());
+                assertThat(legs.get(visible).eligibleForPointInTime()).isTrue();
+                contractListener.stop();
+                contractListener.start();
+                await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+                        assertThat(contractListener.getAssignedPartitions()).contains(new TopicPartition(topics.contracts(), 0)));
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_contract_observation", Integer.class)).isEqualTo(4);
+            } finally {
+                contractListener.stop();
+                chainListener.stop();
+            }
+        } finally {
+            registry.close();
         }
     }
 

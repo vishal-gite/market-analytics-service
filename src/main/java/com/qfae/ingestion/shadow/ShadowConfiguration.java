@@ -87,7 +87,7 @@ class ShadowConfiguration {
         String fingerprint = MbdcObservationDecoder.digest(json.writeValueAsBytes(List.of(
                 "source-event-dedup-v3", MbdcObservationDecoder.digest(manifest), settings.quoteHistory(), settings.dedupRetention().toMillis(),
                 settings.sourceTopics().stream().sorted().toList())));
-        if (cutsEnabled) fingerprint = MbdcObservationDecoder.digest((fingerprint + "|chain-cuts-v4|" + causalEnabled
+        if (cutsEnabled) fingerprint = MbdcObservationDecoder.digest((fingerprint + "|chain-cuts-v5|" + causalEnabled
                 + "|" + CutIdentity.hash(solver.numericalPolicy()))
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var builder = new ShadowTopology(json, references, routing, topics, Clock.systemUTC(), metrics,

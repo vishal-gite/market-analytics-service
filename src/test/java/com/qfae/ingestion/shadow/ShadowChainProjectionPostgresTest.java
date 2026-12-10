@@ -30,6 +30,7 @@ class ShadowChainProjectionPostgresTest {
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V9__shadow_chain_revision_views.sql")));
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V10__shadow_chain_as_of_reads.sql")));
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V11__shadow_exact_cut_term_structure.sql")));
+            jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V12__immutable_shadow_contract_observations.sql")));
             var transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
             var topic = "qfae-shadow-fixture.v1.epoch.v2-chain";
             var instrument = new UUID(0, 1);
@@ -88,12 +89,51 @@ class ShadowChainProjectionPostgresTest {
                     ShadowChainProjection.materialize(jdbc, ShadowFoundationTest.JSON, topic, scope,
                             envelope(latest, instrument, expires, cut.plusSeconds(1), cut.plusSeconds(2)))));
             assertEquals(4, jdbc.queryForObject("SELECT count(*) FROM shadow_chain_observation", Integer.class));
+            verifyImmutableContractProjection(jdbc, transaction, topic, scope, instrument, expires, cut, corrected, newer);
             int benchmark = Integer.getInteger("qfae.chain.projection-benchmark-count", 0);
             if (benchmark != 0) measureProjection(jdbc, transaction, topic, scope, instrument, expires, cut, benchmark);
             verifyTermStructure(jdbc, topic.replace(".v2-chain", "-term.v2-chain"), instrument, cut, expires);
         } finally {
             source.destroy();
         }
+    }
+
+    private static void verifyImmutableContractProjection(JdbcTemplate jdbc, TransactionTemplate transaction, String topic,
+            String scope, UUID instrument, Instant expiry, Instant market, com.fasterxml.jackson.databind.node.ObjectNode first,
+            com.fasterxml.jackson.databind.node.ObjectNode second) throws Exception {
+        var json = ShadowFoundationTest.JSON;
+        String contractTopic = topic.replace(".v2-chain", ".v2-contract");
+        var carry = new ChainCut.Carry(0, 0, "rate", "yield", market.minusSeconds(1), expiry, market.minusSeconds(1));
+        var cut = new ChainCut("epoch", instrument, "NSE", "TEST", expiry, market, market, market.plusSeconds(20), "fixture", carry);
+        var original = ContractCutObservation.from(json.treeToValue(first, ChainCutAnalytics.Envelope.class),
+                cut, instrument, null, contractTopic, null, null);
+        var revised = ContractCutObservation.from(json.treeToValue(second, ChainCutAnalytics.Envelope.class),
+                cut, instrument, null, contractTopic, null, null);
+        String originalJson = json.writeValueAsString(original);
+        String revisedJson = json.writeValueAsString(revised);
+        transaction.executeWithoutResult(status -> {
+            ShadowChainProjection.materializeContract(jdbc, json, contractTopic, 0, 0, instrument.toString(), originalJson);
+            ShadowChainProjection.materializeContract(jdbc, json, contractTopic, 0, 1, instrument.toString(), revisedJson);
+            ShadowChainProjection.materializeContract(jdbc, json, contractTopic, 0, 2, instrument.toString(), originalJson);
+        });
+        String prefix = "SELECT event_id FROM shadow_contract_at_observed_prefix(?, ?, ?, ?, ?, ?)";
+        String readScope = topic + "|" + scope;
+        assertTrue(jdbc.queryForList(prefix, UUID.class, readScope, contractTopic, 0, null, instrument, "fixture-config").isEmpty());
+        assertTrue(jdbc.queryForList(prefix, UUID.class, readScope, contractTopic, 0, 4L, instrument, "fixture-config").isEmpty());
+        assertEquals(original.eventId(), jdbc.queryForObject(prefix, UUID.class, readScope, contractTopic, 0, 1, instrument, "fixture-config"));
+        assertEquals(revised.eventId(), jdbc.queryForObject(prefix, UUID.class, readScope, contractTopic, 0, 2, instrument, "fixture-config"));
+        assertEquals(revised.eventId(), jdbc.queryForObject("SELECT event_id FROM shadow_immutable_contract_as_of(?, ?, ?, ?, ?, ?, ?)",
+                UUID.class, topic + "|" + scope, "fixture-config", instrument, market.plusSeconds(1).getEpochSecond(), market.getNano(),
+                market.plusSeconds(1).getEpochSecond(), market.getNano()));
+        var conflict = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(originalJson);
+        conflict.put("status", "TAMPERED");
+        assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status ->
+                ShadowChainProjection.materializeContract(jdbc, json, contractTopic, 0, 13, instrument.toString(), conflict.toString())));
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM shadow_contract_observation", Integer.class));
+        assertEquals(2, ShadowChainProjection.projectionResumeOffset(jdbc, contractTopic, 0, 0, 2L));
+        assertEquals(0, ShadowChainProjection.projectionResumeOffset(jdbc, contractTopic, 1, 0, null));
+        assertThrows(IllegalStateException.class, () -> ShadowChainProjection.projectionResumeOffset(jdbc, contractTopic, 0, 3, 2L));
+        assertThrows(IllegalStateException.class, () -> ShadowChainProjection.projectionResumeOffset(jdbc, contractTopic, 0, 0, null));
     }
 
     private static void verifyTermStructure(JdbcTemplate jdbc, String topic, UUID instrument, Instant cut, Instant expiry) throws Exception {

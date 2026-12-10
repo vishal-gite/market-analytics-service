@@ -18,7 +18,7 @@ The legacy path remains the default. The explicitly enabled shadow pipeline uses
 
 ```mermaid
 flowchart LR
-  M["Frozen MBDC Kafka"] --> I["Ingress and effective-dated identity"]
+  M["MBDC Kafka, compatible producer schema"] --> I["Ingress and effective-dated identity"]
   R["Pinned reference manifest"] --> I
   I --> J["Canonical journal"]
   I --> D["Durable disposition"]
@@ -27,13 +27,17 @@ flowchart LR
   X --> S["Shard input by explicit partition"]
   C --> S
   S --> O["Shard owner and changelog-backed state"]
+  O --> W["Cut worker, revision heads and bounded IV history"]
+  W --> K["Transactional private chain and contract topics"]
+  K --> Q["Separate read-committed SQL projections"]
+  Q --> A["Policy-scoped as-of and observed-prefix reads"]
   I --> P["Stage progress"]
   X --> P
   C --> P
   O --> P
 ```
 
-Each processing stage has a Kafka transaction boundary. Options and their replicated context reach the same shard owner. The shadow path writes internal observations and progress records. Legacy producers continue to own the external analytics contract. Later calculations, chain cuts and the public v2 contract remain target design. [Current contracts](DATA_AND_EVENT_CONTRACTS.md#batch-1-shadow-wire-contract) · [Runbook](../09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations)
+Each processing stage has a Kafka transaction boundary. Options and their replicated context reach the same shard owner. The shadow path writes internal observations, progress, chain cuts and contract records. Legacy producers continue to own the external analytics contract. [Current contracts](DATA_AND_EVENT_CONTRACTS.md#immutable-contract-outputs-and-observed-prefixes) · [Runbook](../09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations)
 
 ## Current legacy path
 
