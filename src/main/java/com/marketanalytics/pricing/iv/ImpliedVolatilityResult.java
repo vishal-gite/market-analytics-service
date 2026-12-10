@@ -10,11 +10,13 @@ public record ImpliedVolatilityResult(
         Double targetPremium,
         Double repricedPremium,
         Double bracketLow,
-        Double bracketHigh
+        Double bracketHigh,
+        Double rawVega,
+        Double halfTickVolatilityUncertainty
 ) {
     public ImpliedVolatilityResult(Double impliedVolatility, SolverConvergenceStatus status, int iterations,
                                    Double finalPriceResidual) {
-        this(impliedVolatility, status, iterations, finalPriceResidual, null, null, null, null);
+        this(impliedVolatility, status, iterations, finalPriceResidual, null, null, null, null, null, null);
     }
 
     public ImpliedVolatilityResult {

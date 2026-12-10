@@ -1,5 +1,7 @@
 # Input data requirements
 
+Batch 3 historical calculation requires an attested ordered slot schedule, exact contract/provider/reference identity, retained versions with contemporaneous knowledge timestamps, and a dataset revision. Old legacy candle API results lack enough revision and calendar evidence to certify an arbitrary research cut. Coherent surface construction requires conditioned premiums, a single reference generation, explicit expiry and model coordinate, and a consistent cut. A missing verified official India VIX observation remains unavailable.
+
 Batch 2 aligned pricing consumes canonical option and context lists, explicit market and knowledge cuts, bounded quote ages, and terms carrying expiry instant, reference generation, contract-spec version, known time and named rate/yield sources. Black-76 requires the exact-maturity observed future and a separately fresh last-traded timestamp. The adapter uses supplied expiry; live acquisition of those terms remains an integration gate. [Current boundary](../architecture/LOW_LEVEL_DESIGN.md#current-batch-2-numerical-boundary)
 
 The frozen baseline and wire field definitions are in the [integration inventory](../integration-audit/01_UPSTREAM_DATA_INVENTORY.md) and [dependency matrix](../integration-audit/06_ANALYTICAL_INPUT_DEPENDENCY_MATRIX.md). Availability below is interface and source-mode evidence. Actual subscription, people-operated imports and archived coverage require separate operational evidence.

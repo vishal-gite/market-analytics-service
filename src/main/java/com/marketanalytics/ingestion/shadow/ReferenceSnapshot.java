@@ -17,7 +17,9 @@ public final class ReferenceSnapshot {
                         Instant expiresAt) {}
     public record Session(String exchange, String segment, Instant from, Instant to, Instant knownAt) {}
     public record Manifest(String generation, List<Entry> entries, List<Session> sessions) {}
-    public record Resolution(Binding binding, Reason reason) {}
+    public record Resolution(Binding binding, Reason reason, Instant expiresAt) {
+        Resolution(Binding binding, Reason reason) { this(binding, reason, null); }
+    }
     private record ProviderToken(String provider, long token) {}
 
     private final String generation;
@@ -109,7 +111,13 @@ public final class ReferenceSnapshot {
         boolean open = sessions.getOrDefault(binding.exchange() + "/" + binding.segment(), List.of()).stream()
                 .anyMatch(session -> !at.isBefore(session.from()) && through.isBefore(session.to())
                         && !session.knownAt().isAfter(knownAt));
-        return new Resolution(binding, open ? Reason.ACCEPTED : Reason.OUTSIDE_SESSION);
+        return new Resolution(binding, open ? Reason.ACCEPTED : Reason.OUTSIDE_SESSION, entry.expiresAt());
+    }
+
+    boolean closesSession(Binding binding, Instant start, Instant end, Instant knownAt) {
+        return sessions.getOrDefault(binding.exchange() + "/" + binding.segment(), List.of()).stream()
+                .anyMatch(session -> !start.isBefore(session.from()) && end.equals(session.to())
+                        && !session.knownAt().isAfter(knownAt));
     }
 
     private static boolean effective(Entry entry, Instant at, Instant knownAt) {

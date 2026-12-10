@@ -1,5 +1,21 @@
 # Performance architecture
 
+## Prompt 7 bounded calculation harness
+
+Run `mvn -o -Dtest=PointInTimeVolatilityTest,PointInTimeSurfaceTest -Ds2.batch3.benchmark=true test`. The harness warms each of three workloads for 1,500 calls, samples 2,000 calls on one HotSpot thread and measures thread allocation. The realized test includes slot indexing and revision selection for 60 completed bars. The surface tests construct and diagnose slices at 10 and 100 strikes from precomputed quote valuations. They exclude IV inversion and downstream scheduling.
+
+The shadow load counts every committed shard disposition. Source-UUID repartitioning can send an older quote behind newer updates for the same instrument. The test now quantifies quotes outside the retained window separately. Sustained arrival and tail-latency service gates remain open.
+
+Final Windows Java 21.0.9 fixture on the i7-1355U host:
+
+| Workload | Operations/s | p50 / p95 / p99 / p99.9 (µs) | Bytes/operation |
+| --- | ---: | --- | ---: |
+| 60-bar completed window | 9,668 | 103 / 145 / 367 / 1,368 | 19,960 |
+| 10-strike surface | 11,858 | 73 / 139 / 415 / 868 | 15,868 |
+| 100-strike surface | 2,656 | 270 / 618 / 1,287 / 9,526 | 150,687 |
+
+The final isolated shadow run submitted 995 observations/s and committed all 4,000 shard dispositions for 2,000 journal records. It drained at 391 shard dispositions/s, with 1,810 outside the bounded quote history and p99 visibility of 8.72 s. The prior Batch 2 fixture measured 372 shard dispositions/s and 8.78 s p99 before separate reporting of outside-history observations. These short runs establish correctness for the observed dispositions and give no sustained capacity or stable performance improvement claim. Correction-specific cost, per-stage bottleneck attribution, GC, heap and disk profiles remain unmeasured.
+
 ## Batch 2 local numerical benchmark
 
 Run `mvn -o -Dtest=EuropeanKernelLoadTest -Ds2.batch2.benchmark=true test`. Java 21.0.9 HotSpot on Windows, Intel i7-1355U, one measured thread, default Surefire JVM settings. The mixed set contains 512 prepared call/put BSM and Black-76 inputs, varied strikes and vols, and ordinary and intraday maturities. Each workload uses 600 warm-up groups and 600 timed groups. Allocation is measured with the JVM thread counter. Timings cover groups and include nested model work. The three-IV workload counts one group of three inversions as one operation.

@@ -1,5 +1,9 @@
 # Testing and operational acceptance
 
+Prompt 7 release verification uses `mvn -o -Ds2.shadow.kafka-test=true -Ds2.shadow.load-test=true -Ds2.batch2.benchmark=true -Ds2.batch3.benchmark=true verify`. The isolated Kafka cases use synthetic fixtures and a private test broker. The [validation standard](../quantitative-specification/NUMERICAL_VALIDATION_STANDARD.md) includes the estimator oracle and edge checks.
+
+Final result was 156 discovered, 148 executed and passed, zero failures or errors, and eight existing database/live-source opt-in skips. Synthetic fixtures verified cross-partition source UUID conflicts, current state restoration, committed visibility and the retained-input gap. Broker interruption, hard process kill and shared-broker fencing remain unverified.
+
 Batch 2 reproducible numerical checks are in the [validation standard](../quantitative-specification/NUMERICAL_VALIDATION_STANDARD.md#batch-2-reproduction). The aligned adapter tests operate on caller-owned synthetic canonical histories. Runtime Batch 1 tests run only with the established isolated broker opt-in.
 
 The release command `mvn -o -Ds2.batch2.benchmark=true -Ds2.shadow.kafka-test=true -Ds2.shadow.load-test=true verify` discovered 145 tests, passed 137, skipped the eight existing database/live-source opt-ins, and recorded zero failures or errors. The offline starting baseline discovered 137, passed 126 and skipped 11 with the three isolated shadow cases disabled. [Numerical benchmark](PERFORMANCE_ARCHITECTURE.md#batch-2-local-numerical-benchmark)

@@ -43,6 +43,20 @@ class AlignedOptionValuationTest {
     }
 
     @Test
+    void refusesSameDayWrongExpiryAndFutureIndependentVolatility() {
+        var option = observation(true, AT, "150", "149", "151");
+        var spot = observation(false, AT, "26000", null, null);
+        var wrong = new AlignedOptionValuation.Terms(OPTION, "spec", "reference", EXPIRY.plusSeconds(1800),
+                AT, .065, 0, "rate", "yield");
+        assertEquals(Reason.MISSING_REFERENCE, calculate(option, spot, wrong).inputQuality());
+        var future = new AlignedOptionValuation.Volatility(.15, "estimate",
+                AlignedOptionValuation.ValuationKind.INDEPENDENT_MODEL_VALUATION, SPOT, AT, AT.plusSeconds(1),
+                AT.minusSeconds(60), "realized", "v1", "dataset", AlignedOptionValuation.VolatilityOrigin.ESTIMATED);
+        assertEquals(Reason.MISSING_REFERENCE, service.calculate(new ShardHistory(List.of(option)), OPTION,
+                new ShardHistory(List.of(spot)), SPOT, BLACK_SCHOLES_MERTON, AT, AT, terms, policy, future).inputQuality());
+    }
+
+    @Test
     void staleAndCrossedInputsNeverProduceMarketCalibratedAnalytics() {
         var option = observation(true, AT, "150", "151", "149");
         var fresh = observation(false, AT, "26000", null, null);
@@ -73,7 +87,7 @@ class AlignedOptionValuationTest {
         var depth = bid == null ? null : new Depth(List.of(new Level(new BigDecimal(bid), 1, 1)),
                 List.of(new Level(new BigDecimal(ask), 1, 1)));
         return new CanonicalObservation(1, id, source, instrument, clocks,
-                new Quality(true, Reason.ACCEPTED, false, "reference", true),
+                new Quality(true, Reason.ACCEPTED, false, "reference", true, option ? EXPIRY : null),
                 new Quote(price == null ? null : new BigDecimal(price), null, null, null, null, null, null, depth, null, null));
     }
 }

@@ -1,0 +1,139 @@
+package com.marketanalytics.volatility.realized;
+
+import com.marketanalytics.ingestion.shadow.CanonicalObservation;
+import com.marketanalytics.ingestion.shadow.CanonicalObservation.Candle;
+import com.marketanalytics.ingestion.shadow.CanonicalObservation.Correction;
+import com.marketanalytics.volatility.realized.LogReturnCalculator.BarReturnObservation;
+import com.marketanalytics.volatility.realized.LogReturnCalculator.OhlcBarObservation;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.UUID;
+
+/** A bounded completed-bar calculation over an explicit calendar-derived slot schedule. */
+public final class PointInTimeVolatility {
+    public static final String VERSION = "realized-window-v1";
+    private final RollingVolatilityCalculator rolling = new RollingVolatilityCalculator();
+    private final ParkinsonVolatilityCalculator parkinson = new ParkinsonVolatilityCalculator();
+    private final GarmanKlassVolatilityCalculator garmanKlass = new GarmanKlassVolatilityCalculator();
+    private final RogersSatchellVolatilityCalculator rogersSatchell = new RogersSatchellVolatilityCalculator();
+    private final YangZhangVolatilityCalculator yangZhang = new YangZhangVolatilityCalculator(rogersSatchell);
+
+    public enum Status { COMPLETE, INSUFFICIENT, MISSING_COVERAGE, CONFLICTING_REVISIONS }
+    public enum Basis { ADJACENT_INTRADAY, SUCCESSIVE_TRADING_SESSIONS }
+    /** The session ID and explicit interval come from the caller's verified calendar. */
+    public record Slot(Instant start, Instant end, String sessionId) {
+        public Slot {
+            if (start == null || end == null || !start.isBefore(end) || sessionId == null || sessionId.isBlank()) {
+                throw new IllegalArgumentException("Invalid expected slot");
+            }
+        }
+    }
+    public record Request(UUID instrument, String provider, String referenceGeneration, String datasetRevision,
+                          String windowId, String timeFrame, Basis basis, Instant marketCut, Instant knowledgeCut,
+                          double periodsPerYear, List<Slot> expected) {
+        public Request {
+            expected = List.copyOf(expected);
+            if (instrument == null || !named(provider) || !named(referenceGeneration) || !named(datasetRevision)
+                    || !named(windowId) || !named(timeFrame) || basis == null || marketCut == null || knowledgeCut == null
+                    || !Double.isFinite(periodsPerYear) || periodsPerYear <= 0 || expected.size() > 4096
+                    || (basis == Basis.SUCCESSIVE_TRADING_SESSIONS) != timeFrame.equals("ONE_DAY")) {
+                throw new IllegalArgumentException("Invalid volatility window");
+            }
+            for (int i = 0; i < expected.size(); i++) {
+                Slot slot = expected.get(i);
+                if (slot.end().isAfter(marketCut)) throw new IllegalArgumentException("Slot after market cut");
+                if (i == 0) continue;
+                Slot prior = expected.get(i - 1);
+                boolean sameSession = prior.sessionId().equals(slot.sessionId());
+                if (prior.end().isAfter(slot.start())
+                        || basis == Basis.SUCCESSIVE_TRADING_SESSIONS && sameSession
+                        || basis == Basis.ADJACENT_INTRADAY && (!sameSession || !prior.end().equals(slot.start()))) {
+                    throw new IllegalArgumentException("Incompatible slot sequence");
+                }
+            }
+        }
+    }
+    public record Estimate(double annualVariance, double annualVolatility) {}
+    public record Result(String formulaVersion, Request window, Status status, int bars, int returns,
+                         Estimate closeToClose, Estimate parkinson, Estimate garmanKlass, Estimate rogersSatchell,
+                         Estimate yangZhang, Double intradayRealizedVariance, List<UUID> revisions) {}
+    private record Versioned(int revision, Candle bar, UUID id) {}
+
+    public Result calculate(Request window, List<CanonicalObservation> observations) {
+        if (observations.size() > 65_536) throw new IllegalArgumentException("Input exceeds bounded correction window");
+        var required = new HashMap<Instant, Slot>();
+        for (Slot slot : window.expected()) required.put(slot.start(), slot);
+        var selected = new HashMap<Instant, Versioned>();
+        var conflicts = new java.util.HashSet<Instant>();
+        for (var observation : observations) {
+            if (!matches(window, observation)) continue;
+            var correction = observation.body() instanceof Correction c ? c : null;
+            Candle bar = correction != null ? correction.correctedCandle()
+                    : observation.body() instanceof Candle c ? c : null;
+            if (bar == null || !bar.timeFrame().equals(window.timeFrame())
+                    || correction != null && correction.appliedAt().isAfter(window.knowledgeCut())) continue;
+            var slot = required.get(bar.bucketStartTime());
+            if (slot == null || !slot.end().equals(bar.bucketEndTime()) || !bar.isClosed() || bar.isSynthetic()
+                    || bar.generatedAt().isAfter(window.knowledgeCut())) continue;
+            var next = new Versioned(correction == null ? 0 : correction.correctionSequence(), bar, observation.id());
+            var previous = selected.get(slot.start());
+            if (previous == null || next.revision() > previous.revision()) {
+                selected.put(slot.start(), next);
+                conflicts.remove(slot.start());
+            } else if (next.revision() == previous.revision()) {
+                if (!next.bar().equals(previous.bar())) conflicts.add(slot.start());
+                else if (next.id().compareTo(previous.id()) < 0) selected.put(slot.start(), next);
+            }
+        }
+        if (!conflicts.isEmpty()) return unavailable(window, Status.CONFLICTING_REVISIONS, selected.size());
+        if (selected.size() != required.size()) return unavailable(window, Status.MISSING_COVERAGE, selected.size());
+        if (required.size() < 3) return unavailable(window, Status.INSUFFICIENT, selected.size());
+
+        var bars = new ArrayList<OhlcBarObservation>(selected.size());
+        var ids = new ArrayList<UUID>(selected.size());
+        var returns = new ArrayList<BarReturnObservation>(selected.size() - 1);
+        double sumSquares = 0;
+        for (Slot slot : window.expected()) {
+            var version = selected.get(slot.start());
+            var bar = version.bar();
+            var ohlc = new OhlcBarObservation(0, window.basis() == Basis.SUCCESSIVE_TRADING_SESSIONS ? "1d" : window.timeFrame(),
+                    bar.bucketStartTime(), bar.bucketEndTime(), bar.open(), bar.high(), bar.low(), bar.close(),
+                    bar.volume(), bar.isClosed(), bar.isSynthetic());
+            if (!ohlc.isValidRealTradedBar()) return unavailable(window, Status.MISSING_COVERAGE, selected.size());
+            if (!bars.isEmpty()) {
+                double r = LogReturnCalculator.logRatio(ohlc.close().doubleValue(), bars.getLast().close().doubleValue());
+                sumSquares += r * r;
+                returns.add(new BarReturnObservation(ohlc, r, 0, null, false));
+            }
+            bars.add(ohlc);
+            ids.add(version.id());
+        }
+        double annual = window.periodsPerYear();
+        return new Result(VERSION, window, Status.COMPLETE, bars.size(), returns.size(),
+                estimate(rolling.calculate(returns, annual).sampleAnnualizedVol()),
+                estimate(parkinson.calculate(bars, annual)), estimate(garmanKlass.calculate(bars, annual)),
+                estimate(rogersSatchell.calculate(bars, annual)),
+                window.basis() == Basis.SUCCESSIVE_TRADING_SESSIONS ? estimate(yangZhang.calculate(bars, annual)) : null,
+                window.basis() == Basis.ADJACENT_INTRADAY && Double.isFinite(sumSquares) ? sumSquares : null, List.copyOf(ids));
+    }
+
+    private static boolean matches(Request w, CanonicalObservation o) {
+        return o.quality().eligible() && w.instrument().equals(o.instrument().canonicalId())
+                && w.provider().equals(o.instrument().provider())
+                && w.referenceGeneration().equals(o.quality().referenceGeneration())
+                && o.clocks().knownAt() != null && !o.clocks().knownAt().isAfter(w.knowledgeCut())
+                && o.clocks().marketAt() != null && !o.clocks().marketAt().isAfter(w.marketCut());
+    }
+
+    private static Result unavailable(Request w, Status status, int count) {
+        return new Result(VERSION, w, status, count, 0, null, null, null, null, null, null, List.of());
+    }
+
+    private static Estimate estimate(Double vol) {
+        return vol != null && Double.isFinite(vol * vol) ? new Estimate(vol * vol, vol) : null;
+    }
+
+    private static boolean named(String value) { return value != null && !value.isBlank(); }
+}

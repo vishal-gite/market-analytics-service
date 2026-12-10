@@ -204,7 +204,7 @@ final class ShadowTopology {
                             record.key(), record.timestamp()), record.value(), at));
             if (result.observation() != null) {
                 var observation = result.observation();
-                send("journal-v1", observation.instrument().canonicalId().toString(),
+                send("journal-v1", observation.source().eventId().toString(),
                         new JournalEntry(1, fingerprint, observation), record.timestamp());
                 progress("", source, source, observation.id(), observation.quality().reason(), record.timestamp());
             } else {
@@ -234,15 +234,15 @@ final class ShadowTopology {
             CanonicalObservation observation = journalObservation(record.value());
             var source = observation.source();
             Coordinate original = new Coordinate(source.topic(), source.partition(), source.offset());
-            Reason decision = observation.quality().reason();
-            if (observation.quality().eligible()) {
-                decision = apply(observation, record.timestamp());
+            if (!source.eventId().toString().equals(record.key())) {
+                throw new IllegalStateException("Journal record is not keyed by source event UUID");
             }
+            Reason decision = apply(observation, record.timestamp());
             progress("", original, original, observation.id(), decision, record.timestamp());
         }
 
         private Reason apply(CanonicalObservation observation, long ts) {
-            String key = observation.id().toString();
+            String key = observation.source().eventId().toString();
             var clocks = observation.clocks();
             String content = MbdcObservationDecoder.digest(encode(java.util.Arrays.asList(observation.instrument(),
                     observation.body(), clocks.marketAt(), clocks.exchangeAt(), clocks.lastTradeAt(),
@@ -255,6 +255,10 @@ final class ShadowTopology {
                             ? Reason.DUPLICATE : Reason.CONFLICTING_EVENT;
                 }
             }
+            seen.put(key, encode(new Seen(content)), knownAt.toEpochMilli());
+            if (!observation.quality().eligible()) {
+                return observation.quality().reason();
+            }
             if (observation.instrument().product() == Product.OPTION) {
                 RoutingPlan.Shard shard = plan.optionShard(observation.instrument());
                 if (!plan.placements().containsKey(shard)) {
@@ -265,7 +269,6 @@ final class ShadowTopology {
                 send("context-sink-v1", observation.instrument().underlyingId().toString(),
                         new JournalEntry(1, fingerprint, observation), ts);
             }
-            seen.put(key, encode(new Seen(content)), knownAt.toEpochMilli());
             return Reason.ACCEPTED;
         }
     }
@@ -349,8 +352,7 @@ final class ShadowTopology {
 
         private Reason apply(String key, CanonicalObservation observation, byte[] routed) {
             if (observation.body() instanceof Quote) {
-                quotes.put(key, observation, routed);
-                return Reason.ACCEPTED;
+                return quotes.put(key, observation, routed);
             }
             var correction = observation.body() instanceof Correction value ? value : null;
             var bar = correction == null ? (Candle) observation.body() : correction.correctedCandle();

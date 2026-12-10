@@ -1,5 +1,19 @@
 # Service 2 low-level design
 
+## Batch 3 point-in-time calculations
+
+```mermaid
+flowchart LR
+  J["Retained original and corrected observations"] --> W["PointInTimeVolatility"]
+  S["Verified slots, dataset revision and cuts"] --> W
+  A["Eligible aligned option valuations"] --> I["PointInTimeIvHistory"]
+  A --> V["PointInTimeSurface"]
+  C["One model, reference generation and market cut"] --> V
+  V --> T["Bracketed total-variance interpolation"]
+```
+
+`PointInTimeVolatility.calculate` selects revisions by expected slot, provider-qualified identity and the caller's market/knowledge cuts. It rejects incomplete coverage and conflicting winning revisions. The shared estimator classes own the formulas. `PointInTimeIvHistory` carries inversion status, conditioning, source identity, expiry, observed time and analytical availability. `PointInTimeSurface.build` uses conditional OTM wings with fixed-coordinate Delta interpolation, then `between` interpolates total variance at common forward log-moneyness. These bounded calculations work on caller-owned observations. Chain assembly, archival read wiring and job execution remain later responsibilities.
+
 ## Current Batch 2 numerical boundary
 
 ```mermaid

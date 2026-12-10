@@ -96,6 +96,35 @@ class ShadowKafkaRuntimeTest {
                     assertThat(offsets.get(new TopicPartition(TICKS, 1)).offset()).isGreaterThan(rejected.offset());
                 });
 
+                var progressPartitions = List.of(new TopicPartition(topics.progress(), 0),
+                        new TopicPartition(topics.progress(), 1));
+                reader.assign(progressPartitions);
+                reader.seekToBeginning(progressPartitions);
+                var routerReasons = new java.util.ArrayList<CanonicalObservation.Reason>();
+                await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                    for (var output : reader.poll(Duration.ofMillis(200))) {
+                        var progress = JSON.readValue(output.value(), ShadowTopology.Progress.class);
+                        if (progress.stage().equals("router")) routerReasons.add(progress.disposition());
+                    }
+                    assertThat(routerReasons).contains(CanonicalObservation.Reason.ACCEPTED);
+                });
+                producer.beginTransaction();
+                producer.send(new ProducerRecord<>(TICKS, 1, NOW.toEpochMilli(), SPOT.toString(),
+                        JSON.writeValueAsBytes(fixture))).get(10, TimeUnit.SECONDS);
+                ((ObjectNode) fixture.get("metadata")).put("canonicalInstrumentId", CALL.toString()).put("instrumentToken", 201);
+                ((ObjectNode) fixture.get("payload")).put("instrumentToken", 201);
+                producer.send(new ProducerRecord<>(TICKS, 1, NOW.toEpochMilli(), CALL.toString(),
+                        JSON.writeValueAsBytes(fixture))).get(10, TimeUnit.SECONDS);
+                producer.commitTransaction();
+                await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                    for (var output : reader.poll(Duration.ofMillis(200))) {
+                        var progress = JSON.readValue(output.value(), ShadowTopology.Progress.class);
+                        if (progress.stage().equals("router")) routerReasons.add(progress.disposition());
+                    }
+                    assertThat(routerReasons).contains(CanonicalObservation.Reason.DUPLICATE,
+                            CanonicalObservation.Reason.CONFLICTING_EVENT);
+                });
+
                 var bar = fixture("frozen-candle.json");
                 producer.beginTransaction();
                 producer.send(new ProducerRecord<>(CORRECTED, 0, NOW.toEpochMilli(), CALL.toString(),

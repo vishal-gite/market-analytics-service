@@ -1,5 +1,7 @@
 # Service 2 functional requirements
 
+Prompt 7 adds callable FR04 parity bands, FR06 completed windows, FR11 descriptive surfaces, FR12 cohort comparisons and FR14 observed VIX selection. [Evidence and dependencies](../11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3)
+
 Batch 2 implements the pure FR02, FR03 and FR05 numerical paths with scalar reusable prepared inputs. The canonical Batch 1 adapter enforces FR01/FR10 where the caller supplies independently valid reference evidence and aligned histories. See the [current tracker](../11-roadmap/EXECUTION_TRACKER.md#batch-2-numerical-implementation).
 
 Service 2 owns deterministic calculations and versioned analytical observations for the platform. Three-year history is a research target subject to coverage. 5m and 15m are primary forecast horizons; 1m, 30m and 60m are extensible configuration for downstream services. S2 calculation windows, bars and cadences are independently configurable. See [traceability](SPECIFICATION_ANALYSIS.md), [math](MATHEMATICAL_SPECIFICATION.md), [inputs](INPUT_DATA_REQUIREMENTS.md) and [test gates](NUMERICAL_VALIDATION_STANDARD.md).

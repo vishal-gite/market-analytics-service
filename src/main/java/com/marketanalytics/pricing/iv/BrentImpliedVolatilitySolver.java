@@ -63,25 +63,30 @@ public class BrentImpliedVolatilitySolver {
         if (input == null || modelType == null) return failure(INVALID_INPUT);
         try {
             return solve(BlackScholesFormula.Input.from(input, modelType),
-                    input.marketPrice() == null ? null : input.marketPrice().doubleValue());
+                    input.marketPrice() == null ? null : input.marketPrice().doubleValue(),
+                    input.tickSize() == null ? 0 : input.tickSize().doubleValue());
         } catch (IllegalArgumentException | ArithmeticException failure) {
             return failure(INVALID_INPUT);
         }
     }
 
     public ImpliedVolatilityResult solve(BlackScholesFormula.Input input, Double targetPrice) {
-        if (input == null) return failure(INVALID_INPUT);
+        return solve(input, targetPrice, 0);
+    }
+
+    public ImpliedVolatilityResult solve(BlackScholesFormula.Input input, Double targetPrice, double tickSize) {
+        if (input == null || !Double.isFinite(tickSize) || tickSize < 0) return failure(INVALID_INPUT);
         if (input.time() == 0) return failure(EXPIRED);
         if (targetPrice == null) return failure(UNAVAILABLE);
         if (!Double.isFinite(targetPrice) || targetPrice < 0) return failure(INVALID_INPUT);
         try {
-            return invert(BlackScholesFormula.prepare(input), targetPrice);
+            return invert(BlackScholesFormula.prepare(input), targetPrice, tickSize);
         } catch (IllegalArgumentException | ArithmeticException failure) {
             return failure(INVALID_INPUT);
         }
     }
 
-    private ImpliedVolatilityResult invert(BlackScholesFormula.Prepared model, double targetPrice) {
+    private ImpliedVolatilityResult invert(BlackScholesFormula.Prepared model, double targetPrice, double tickSize) {
         if (targetPrice < model.lower() || targetPrice > model.upper()) {
             return failure(OUT_OF_NO_ARBITRAGE_BOUNDS);
         }
@@ -90,9 +95,11 @@ public class BrentImpliedVolatilitySolver {
         double low = volMin, high = volMax;
         double fLow = model.price(low) - targetPrice;
         double fHigh = model.price(high) - targetPrice;
-        if (fLow > 0 || fHigh < 0) return failure(BRACKET_MISS);
-        if (fLow == 0) return result(low, CONVERGED, 0, 0, targetPrice);
-        if (fHigh == 0) return result(high, CONVERGED, 0, 0, targetPrice);
+        if (fLow > 0 || fHigh < 0) {
+            return result(null, BRACKET_MISS, 0, Math.abs(fLow) < Math.abs(fHigh) ? fLow : fHigh, targetPrice);
+        }
+        if (fLow == 0) return calibrated(model, low, 0, 0, targetPrice, tickSize);
+        if (fHigh == 0) return calibrated(model, high, 0, 0, targetPrice, tickSize);
 
         double a = low, fa = fLow, b = high, fb = fHigh;
         if (Math.abs(fa) < Math.abs(fb)) {
@@ -104,8 +111,8 @@ public class BrentImpliedVolatilitySolver {
         boolean bisectedOnPreviousIteration = true;
 
         for (int iteration = 1; iteration <= maxIterations; iteration++) {
-            if (Math.abs(fb) <= priceTolerance) {
-                return result(b, CONVERGED, iteration - 1, fb, targetPrice);
+            if (resolved(model, targetPrice, b, fb)) {
+                return calibrated(model, b, iteration - 1, fb, targetPrice, tickSize);
             }
 
             double s;
@@ -133,7 +140,9 @@ public class BrentImpliedVolatilitySolver {
             }
 
             double fs = model.price(s) - targetPrice;
-            if (Math.abs(fs) <= priceTolerance) return result(s, CONVERGED, iteration, fs, targetPrice);
+            if (resolved(model, targetPrice, s, fs) || fs == 0) {
+                return calibrated(model, s, iteration, fs, targetPrice, tickSize);
+            }
             if (!Double.isFinite(fs)) {
                 return failure(INVALID_INPUT);
             }
@@ -156,10 +165,27 @@ public class BrentImpliedVolatilitySolver {
         return result(null, MAX_ITERATIONS_EXCEEDED, maxIterations, fb, targetPrice);
     }
 
+    private boolean resolved(BlackScholesFormula.Prepared model, double target, double vol, double residual) {
+        return Math.abs(residual) <= priceTolerance
+                && Math.abs(residual) <= 1e-7 * model.vega(vol)
+                && (residual == 0 || Math.abs(residual) <= 1e-7 * Math.min(target - model.lower(), model.upper() - target));
+    }
+
+    private ImpliedVolatilityResult calibrated(BlackScholesFormula.Prepared model, double vol, int iterations,
+                                               double residual, double target, double tickSize) {
+        double vega = model.vega(vol);
+        double numericalWidth = Math.ulp(target) / vega;
+        double quoteWidth = (.5 * tickSize) / vega;
+        boolean identified = vega > 0 && numericalWidth <= 1e-7 && quoteWidth <= .05;
+        return new ImpliedVolatilityResult(identified ? vol : null,
+                identified ? CONVERGED : UNIDENTIFIABLE, iterations, residual, target, target + residual,
+                volMin, volMax, vega, tickSize > 0 && Double.isFinite(quoteWidth) ? quoteWidth : null);
+    }
+
     private ImpliedVolatilityResult result(Double vol, SolverConvergenceStatus status, int iterations,
                                            double residual, double target) {
         return new ImpliedVolatilityResult(vol, status, iterations, residual, target,
-                target + residual, volMin, volMax);
+                target + residual, volMin, volMax, null, null);
     }
 
     private static ImpliedVolatilityResult failure(SolverConvergenceStatus status) {

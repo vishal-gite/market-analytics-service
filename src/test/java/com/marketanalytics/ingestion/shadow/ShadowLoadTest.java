@@ -85,6 +85,7 @@ class ShadowLoadTest {
                 int committedShards = 0;
                 int journals = 0;
                 int unexpected = 0;
+                int outsideHistory = 0;
                 long journalBytes = 0;
                 long lastOutput = start;
                 long deadline = start + Duration.ofSeconds(90).toNanos()
@@ -102,7 +103,11 @@ class ShadowLoadTest {
                             continue;
                         }
                         var progress = JSON.readValue(record.value(), ShadowTopology.Progress.class);
-                        if (progress.disposition() != CanonicalObservation.Reason.ACCEPTED) {
+                        if (progress.disposition() == CanonicalObservation.Reason.OUTSIDE_QUOTE_HISTORY
+                                && progress.stage().equals("shard")) {
+                            outsideHistory++;
+                        } else if (progress.disposition() != CanonicalObservation.Reason.ACCEPTED
+                                && progress.disposition() != CanonicalObservation.Reason.RETAINED_WITH_EVICTION) {
                             unexpected++;
                         }
                         if (progress.stage().equals("shard")) {
@@ -129,11 +134,11 @@ class ShadowLoadTest {
                 long cpu = ProcessHandle.current().info().totalCpuDuration().orElse(Duration.ZERO).toMillis() - cpuStart;
                 System.out.printf(java.util.Locale.ROOT,
                         "SHADOW_LOAD events=%d planned_hz=%d submitted_hz=%.1f committed_shard_rate=%.1f "
-                                + "source_mean_bytes=%d journal_mean_bytes=%d fanout=%d unexpected=%d "
+                                + "source_mean_bytes=%d journal_mean_bytes=%d fanout=%d unexpected=%d outside_history=%d "
                                 + "p50_ms=%.2f p95_ms=%.2f p99_ms=%.2f p99_9_ms=%.2f max_ms=%.2f cpu_ms=%d%n",
                         count, rate, count * 1e9 / (sentAt[count - 1] - start),
                         committedShards * 1e9 / (lastOutput - start), sourceBytes / count, journalBytes / count,
-                        committedShards / count, unexpected, percentile(latency, .50), percentile(latency, .95),
+                        committedShards / count, unexpected, outsideHistory, percentile(latency, .50), percentile(latency, .95),
                         percentile(latency, .99), percentile(latency, .999), percentile(latency, 1), cpu);
                 runtime.stop();
                 var source = new TopicPartition(TICKS, 0);

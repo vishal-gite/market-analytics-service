@@ -1,5 +1,7 @@
 # Market Analytics Service
 
+Batch 3 introduces point-in-time realized-volatility windows, IV-history comparisons and descriptive surface analytics. See the [calculation boundary](docs/architecture/LOW_LEVEL_DESIGN.md#batch-3-point-in-time-calculations) and [review ledger](docs/11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3).
+
 Batch 2 adds the shared European pricing, implied-volatility and eight-Greek numerical core. See the [current calculation boundary](docs/architecture/LOW_LEVEL_DESIGN.md#current-batch-2-numerical-boundary) and [acceptance ledger](docs/11-roadmap/EXECUTION_TRACKER.md#batch-2-numerical-implementation).
 
 Service 2 is the Java service for deterministic quantitative analytics in an internal Indian futures and options research platform. It consumes market data from the frozen Market Broker Data Cluster (MBDC). The legacy path serves existing analytics. Batch 1 adds an opt-in Kafka Streams shadow path for canonical observations and distributed market state. [Current flow](docs/architecture/CURRENT_ARCHITECTURE.md) · [Shadow runbook](docs/09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations)

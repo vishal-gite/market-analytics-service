@@ -142,7 +142,19 @@ final class MbdcObservationDecoder {
             if (resolved.binding() == null) {
                 return reject(input, value, eventId, schema, resolved.reason());
             }
+            if (bar != null && !validCandleClock(bar, publishedAt, receivedAt)) {
+                return reject(input, value, eventId, schema, Reason.MALFORMED);
+            }
+            if (body instanceof Correction correction
+                    && (!validCandleClock(correction.originalCandle(), publishedAt, receivedAt)
+                        || correction.appliedAt().isAfter(publishedAt.plusSeconds(2))
+                        || correction.correctedCandle().generatedAt().isAfter(correction.appliedAt().plusSeconds(2)))) {
+                return reject(input, value, eventId, schema, Reason.MALFORMED);
+            }
             Reason policy = resolved.reason();
+            if (policy == Reason.ACCEPTED && bar != null && !validCandleDuration(bar, resolved.binding(), receivedAt)) {
+                policy = Reason.BAR_NOT_ELIGIBLE;
+            }
             if (policy == Reason.ACCEPTED && body instanceof Quote && clockSource != TimestampSource.EXCHANGE_WIRE) {
                 policy = Reason.CLOCK_UNVERIFIED;
             }
@@ -161,7 +173,7 @@ final class MbdcObservationDecoder {
                     .getBytes(StandardCharsets.UTF_8));
             boolean partial = body instanceof Quote q && (q.marketDepth() == null || q.openInterest() == null);
             return new Result(new CanonicalObservation(1, id, source, resolved.binding(), clocks,
-                    new Quality(policy == Reason.ACCEPTED, policy, false, references.generation(), partial), body), null);
+                    new Quality(policy == Reason.ACCEPTED, policy, false, references.generation(), partial, resolved.expiresAt()), body), null);
         } catch (java.io.IOException | DateTimeParseException | IllegalArgumentException | ArithmeticException e) {
             return reject(input, value, eventId, schema, Reason.MALFORMED);
         }
@@ -284,6 +296,31 @@ final class MbdcObservationDecoder {
         UUID id = UUID.fromString(value);
         require(id.toString().equalsIgnoreCase(value));
         return id;
+    }
+
+    private static boolean validCandleClock(Candle bar, Instant publication, Instant receipt) {
+        return !bar.generatedAt().isAfter(publication.plusSeconds(2))
+                && !bar.generatedAt().isAfter(receipt.plusSeconds(2))
+                && (!bar.isClosed() || !bar.generatedAt().plusSeconds(2).isBefore(bar.bucketEndTime()));
+    }
+
+    private boolean validCandleDuration(Candle bar, Binding binding, Instant knownAt) {
+        long seconds = switch (bar.timeFrame()) {
+            case "ONE_MINUTE" -> 60;
+            case "THREE_MINUTE" -> 180;
+            case "FIVE_MINUTE" -> 300;
+            case "TEN_MINUTE" -> 600;
+            case "FIFTEEN_MINUTE" -> 900;
+            case "THIRTY_MINUTE" -> 1800;
+            case "ONE_HOUR" -> 3600;
+            case "ONE_DAY" -> 86400;
+            default -> 0;
+        };
+        Instant start = bar.bucketStartTime();
+        if (seconds == 0 || start.getNano() != 0 || Math.floorMod(start.getEpochSecond(), seconds) != 0) return false;
+        Instant nominalEnd = start.plusSeconds(seconds);
+        return nominalEnd.equals(bar.bucketEndTime()) || (bar.bucketEndTime().isBefore(nominalEnd)
+                && references.closesSession(binding, start, bar.bucketEndTime(), knownAt));
     }
 
     private static boolean future(Instant instant, Instant limit) {

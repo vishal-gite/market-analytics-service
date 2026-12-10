@@ -1,5 +1,11 @@
 # Changelog
 
+## Batch 3 volatility and Prompt 7 remediation
+
+- Add bounded point-in-time statistical windows, IV cohorts and descriptive surface construction.
+- Report weak IV identification separately from model residual and validate independent volatility and exact expiry evidence.
+- Harden candle validation, source-event deduplication, quote-history outcomes and restart preflight.
+
 ## Batch 2 quantitative numerical core
 
 - Share unrounded BSM and fixed-forward Black-76 pricing, price limits and eight-Greek evaluation.

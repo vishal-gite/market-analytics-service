@@ -74,6 +74,12 @@ public final class BlackScholesFormula {
         public double lower() { return lower; }
         public double upper() { return input.call() ? x : k; }
 
+        public double vega(double vol) {
+            double w = width(vol);
+            if (w == 0) return 0;
+            return x * NormalDistribution.pdf(moneyness / w + .5 * w) * rootTime;
+        }
+
         public double price(double vol) {
             double w = width(vol);
             if (w == 0) return lower;

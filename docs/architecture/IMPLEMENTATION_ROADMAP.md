@@ -1,5 +1,7 @@
 # Service 2 implementation roadmap
 
+Prompt 7 establishes caller-owned Batch 3 calculations. Coherent chain scheduling and archival/reprocessing remain in their subsequent approved batches. [Requirement ledger](../11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3)
+
 Batch 2 numerical evidence and remaining handoff gates are tracked in the [execution tracker](../11-roadmap/EXECUTION_TRACKER.md#batch-2-numerical-implementation). Subsequent work requires separate authorization.
 
 The [execution tracker](../11-roadmap/EXECUTION_TRACKER.md#batch-1-traceability) records the delivered Batch 1 path against the approved review revision. Future batches remain gated. The baseline Git revision is `5e2e3c9bf37c7ff0eeb48b82bdc8e24c5d74a965`.

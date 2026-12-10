@@ -6,6 +6,7 @@ public enum SolverConvergenceStatus {
     OUT_OF_NO_ARBITRAGE_BOUNDS,
     ZERO_VEGA,
     ZERO_VOL_LIMIT,
+    UNIDENTIFIABLE,
     UPPER_LIMIT,
     BRACKET_MISS,
     UNAVAILABLE,

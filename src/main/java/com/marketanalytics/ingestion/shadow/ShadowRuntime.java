@@ -165,17 +165,33 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
             var retained = admin.listOffsets(starts).all().get(6, TimeUnit.SECONDS);
             for (var position : committed.entrySet()) {
                 var start = retained.get(position.getKey());
-                if (start != null && position.getValue().offset() < start.offset()) {
+                if (start == null || position.getValue().offset() < start.offset()) {
+                    throw new RetainedInputGap();
+                }
+            }
+            starts.replaceAll((partition, ignored) -> OffsetSpec.latest());
+            var ends = admin.listOffsets(starts).all().get(6, TimeUnit.SECONDS);
+            for (var end : ends.entrySet()) {
+                var partition = end.getKey();
+                var offset = committed.get(partition);
+                if (offset != null && offset.offset() > end.getValue().offset()) throw new RetainedInputGap();
+                if (!committed.isEmpty() && offset == null && end.getValue().offset() > 0
+                        && !partition.topic().equals(topics.progress()) && !partition.topic().equals(topics.rejected())) {
                     throw new RetainedInputGap();
                 }
             }
             if (committed.isEmpty() && settings.bootstrapFromEarliest()) {
-                starts.keySet().removeIf(partition -> !topics.all().contains(partition.topic()));
-                starts.replaceAll((partition, ignored) -> OffsetSpec.latest());
-                var outputEnds = admin.listOffsets(starts).all().get(6, TimeUnit.SECONDS);
-                if (outputEnds.values().stream().anyMatch(end -> end.offset() != 0)) {
+                if (ends.entrySet().stream().anyMatch(end -> topics.all().contains(end.getKey().topic())
+                        && end.getValue().offset() != 0)) {
                     throw new IllegalStateException("Cannot bootstrap an epoch with prior output and missing offsets");
                 }
+            }
+            if (!committed.isEmpty()) {
+                var changelogs = topology.describe().subtopologies().stream().flatMap(t -> t.nodes().stream())
+                        .filter(org.apache.kafka.streams.TopologyDescription.Processor.class::isInstance)
+                        .map(org.apache.kafka.streams.TopologyDescription.Processor.class::cast)
+                        .flatMap(p -> p.stores().stream()).map(store -> group + "-" + store + "-changelog").distinct().toList();
+                admin.describeTopics(changelogs).allTopicNames().get(6, TimeUnit.SECONDS);
             }
             return committed.isEmpty();
         }

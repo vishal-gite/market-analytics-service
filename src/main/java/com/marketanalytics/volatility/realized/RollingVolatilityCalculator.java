@@ -22,38 +22,24 @@ public class RollingVolatilityCalculator {
             List<BarReturnObservation> observations,
             double annualizationPeriodsPerYear
     ) {
-        if (observations == null || observations.size() < 2 || annualizationPeriodsPerYear <= 0.0) {
-            return new CloseToCloseEstimate(null, null, observations != null ? observations.size() : 0);
+        if (observations == null || !Double.isFinite(annualizationPeriodsPerYear) || annualizationPeriodsPerYear <= 0) {
+            return new CloseToCloseEstimate(null, null, 0);
         }
-
-        // Skip index 0 if we have at least 2 bars so all returns are true bar-to-bar returns
-        int startIdx = observations.size() > 2 ? 1 : 0;
-        int n = observations.size() - startIdx;
-        if (n < 2) {
-            return new CloseToCloseEstimate(null, null, n);
+        int n = 0;
+        double mean = 0, centered = 0, squares = 0;
+        for (var observation : observations) {
+            double value = observation.intradayCloseToCloseReturn();
+            if (!Double.isFinite(value)) continue;
+            n++;
+            double delta = value - mean;
+            mean += delta / n;
+            centered += delta * (value - mean);
+            squares += value * value;
         }
-
-        double sum = 0.0;
-        double sumSquared = 0.0;
-        for (int i = startIdx; i < observations.size(); i++) {
-            double r = observations.get(i).intradayCloseToCloseReturn();
-            sum += r;
-            sumSquared += (r * r);
-        }
-
-        double mean = sum / (double) n;
-        double sumCenteredSq = 0.0;
-        for (int i = startIdx; i < observations.size(); i++) {
-            double diff = observations.get(i).intradayCloseToCloseReturn() - mean;
-            sumCenteredSq += (diff * diff);
-        }
-
-        double sampleVariance = sumCenteredSq / (double) (n - 1);
-        double sampleAnnualized = Math.sqrt(Math.max(0.0, sampleVariance) * annualizationPeriodsPerYear);
-
-        double zeroMeanVariance = sumSquared / (double) n;
-        double zeroMeanAnnualized = Math.sqrt(Math.max(0.0, zeroMeanVariance) * annualizationPeriodsPerYear);
-
-        return new CloseToCloseEstimate(sampleAnnualized, zeroMeanAnnualized, n);
+        if (n < 2) return new CloseToCloseEstimate(null, null, n);
+        double annualSample = centered / (n - 1) * annualizationPeriodsPerYear;
+        double annualZeroMean = squares / n * annualizationPeriodsPerYear;
+        return new CloseToCloseEstimate(Double.isFinite(annualSample) ? Math.sqrt(annualSample) : null,
+                Double.isFinite(annualZeroMean) ? Math.sqrt(annualZeroMean) : null, n);
     }
 }

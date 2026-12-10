@@ -76,7 +76,7 @@ class ShadowConfiguration {
         var topics = ShadowTopology.Topics.from(settings.namespace(), config.epoch());
         // Include state-shaping policies so inconsistent workers cannot share an active epoch.
         String fingerprint = MbdcObservationDecoder.digest(json.writeValueAsBytes(List.of(
-                "known-at-dedup-v2", MbdcObservationDecoder.digest(manifest), settings.quoteHistory(), settings.dedupRetention().toMillis(),
+                "source-event-dedup-v3", MbdcObservationDecoder.digest(manifest), settings.quoteHistory(), settings.dedupRetention().toMillis(),
                 settings.sourceTopics().stream().sorted().toList())));
         Topology topology = new ShadowTopology(json, references, routing, topics, Clock.systemUTC(), metrics,
                 fingerprint, settings.quoteHistory(), settings.dedupRetention())

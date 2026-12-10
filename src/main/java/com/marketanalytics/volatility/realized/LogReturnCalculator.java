@@ -48,6 +48,8 @@ public class LogReturnCalculator {
         public boolean isValidRealTradedBar() {
             return isClosed
                     && !isSynthetic
+                    && bucketStartTime.isBefore(bucketEndTime)
+                    && finitePositive(open) && finitePositive(high) && finitePositive(low) && finitePositive(close)
                     && open.compareTo(BigDecimal.ZERO) > 0
                     && high.compareTo(BigDecimal.ZERO) > 0
                     && low.compareTo(BigDecimal.ZERO) > 0
@@ -117,10 +119,10 @@ public class LogReturnCalculator {
             OhlcBarObservation curr = deduplicated.get(i);
             double open = curr.open().doubleValue();
             double close = curr.close().doubleValue();
-            double openToClose = Math.log(close / open);
+            double openToClose = logRatio(close, open);
 
             if (i == 0) {
-                returnObs.add(new BarReturnObservation(curr, openToClose, openToClose, null, false));
+                returnObs.add(new BarReturnObservation(curr, Double.NaN, openToClose, null, false));
                 continue;
             }
 
@@ -129,12 +131,13 @@ public class LogReturnCalculator {
             boolean newSessionDay = !curr.tradingDateIst().equals(prev.tradingDateIst());
 
             if (newSessionDay) {
-                double overnightJump = Math.log(open / prevClose);
+                double overnightJump = logRatio(open, prevClose);
                 latestOvernightReturn = overnightJump;
                 // On session open boundary, intraday return is ln(Close_1 / Open_1), while overnight jump is retained separately
-                returnObs.add(new BarReturnObservation(curr, openToClose, openToClose, overnightJump, true));
+                returnObs.add(new BarReturnObservation(curr, Double.NaN, openToClose, overnightJump, true));
             } else {
-                double closeToClose = Math.log(close / prevClose);
+                double closeToClose = prev.bucketEndTime().equals(curr.bucketStartTime())
+                        ? logRatio(close, prevClose) : Double.NaN;
                 returnObs.add(new BarReturnObservation(curr, closeToClose, openToClose, null, false));
             }
         }
@@ -153,6 +156,18 @@ public class LogReturnCalculator {
                 || priorPrice.compareTo(BigDecimal.ZERO) <= 0) {
             return Double.NaN;
         }
-        return Math.log(currentPrice.doubleValue() / priorPrice.doubleValue());
+        return logRatio(currentPrice.doubleValue(), priorPrice.doubleValue());
+    }
+    private static boolean finitePositive(BigDecimal value) {
+        return value.doubleValue() > 0 && Double.isFinite(value.doubleValue());
+    }
+
+    public static double logRatio(double numerator, double denominator) {
+        if (!Double.isFinite(numerator) || !Double.isFinite(denominator) || numerator <= 0 || denominator <= 0) {
+            return Double.NaN;
+        }
+        double change = numerator - denominator;
+        return Math.abs(change) <= .5 * denominator ? Math.log1p(change / denominator)
+                : Math.log(numerator) - Math.log(denominator);
     }
 }

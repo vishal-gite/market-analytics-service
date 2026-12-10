@@ -117,6 +117,27 @@ class ShadowFoundationTest {
     }
 
     @Test
+    void onlyAnAttestedCloseCanTruncateACandleAndFutureGenerationIsRejected() throws IOException {
+        var spot = entry(binding(SPOT, "kite", 101, Product.SPOT, null), START, null, START);
+        var call = entry(binding(CALL, "kite", 201, Product.OPTION, Side.CE), START, null, START);
+        var close = START.plusSeconds(35);
+        var shortened = new ReferenceSnapshot(new ReferenceSnapshot.Manifest("short", List.of(spot, call),
+                List.of(new ReferenceSnapshot.Session("NSE", "TEST", START, close, START))));
+        var candle = fixture("frozen-candle.json").put("bucketEndTime", close.toString())
+                .put("generatedAt", close.plusSeconds(1).toString());
+        var input = new MbdcObservationDecoder.Input(CANDLES, 0, 1, CALL.toString(), NOW.toEpochMilli());
+        var event = envelope("CANDLE_ONE_MINUTE", candle, candle, 0, null);
+        assertThat(new MbdcObservationDecoder(JSON, shortened).decode(input, event, NOW)
+                .observation().quality().reason()).isEqualTo(Reason.ACCEPTED);
+        assertThat(new MbdcObservationDecoder(JSON, references()).decode(input, event, NOW)
+                .observation().quality().reason()).isEqualTo(Reason.BAR_NOT_ELIGIBLE);
+        candle.put("generatedAt", NOW.plusSeconds(20).toString());
+        assertThat(new MbdcObservationDecoder(JSON, shortened).decode(input,
+                envelope("CANDLE_ONE_MINUTE", candle, candle, 0, null), NOW).disposition().reason())
+                .isEqualTo(Reason.MALFORMED);
+    }
+
+    @Test
     void alignmentRejectsStaleInputsAndSkewAndRespectsKnownCut() throws IOException {
         var decoder = new MbdcObservationDecoder(JSON, references());
         var root = fixture("frozen-normalized-tick.json");
@@ -171,7 +192,9 @@ class ShadowFoundationTest {
         try (var repaired = referenceReplayDriver(plan, repairedTopics, references(), "repaired")) {
             var input = repaired.createInputTopic(TICKS, keys.serializer(), bytes.serializer());
             input.pipeInput(CALL.toString(), original, NOW);
-            input.pipeInput(SPOT.toString(), JSON.writeValueAsBytes(fixture("frozen-normalized-tick.json")), NOW);
+            var spotFixture = fixture("frozen-normalized-tick.json");
+            ((ObjectNode) spotFixture.get("metadata")).put("eventId", UUID.randomUUID().toString());
+            input.pipeInput(SPOT.toString(), JSON.writeValueAsBytes(spotFixture), NOW);
             String route = plan.route(new RoutingPlan.Shard(SPOT, EXPIRY, 10));
             var store = repaired.<String, byte[]>getKeyValueStore(ShadowTopology.TIMELINES);
             var call = ShardQuoteStore.readHistory(store, route + "/" + CALL, JSON)
@@ -179,6 +202,14 @@ class ShadowFoundationTest {
             var spot = ShardQuoteStore.readHistory(store, route + "/" + SPOT, JSON)
                     .select(SPOT, START.plusSeconds(3), NOW, Duration.ofSeconds(2));
             assertThat(ShardHistory.alignOption(call, spot, Duration.ZERO).reason()).isEqualTo(Reason.ACCEPTED);
+            ((ObjectNode) spotFixture.get("metadata")).put("eventId", call.observation().source().eventId().toString());
+            input.pipeInput(SPOT.toString(), JSON.writeValueAsBytes(spotFixture), NOW);
+            var progress = repaired.createOutputTopic(repairedTopics.progress(), keys.deserializer(), bytes.deserializer());
+            var reasons = new java.util.ArrayList<Reason>();
+            for (byte[] item : progress.readValuesToList()) {
+                reasons.add(JSON.readValue(item, ShadowTopology.Progress.class).disposition());
+            }
+            assertThat(reasons).contains(Reason.CONFLICTING_EVENT);
             String samePartitionWrongExpiry = plan.route(new RoutingPlan.Shard(SPOT, EXPIRY.plusMonths(1), 10));
             var wrong = new ShadowTopology.Routed(1, "repaired", call.observation(), null, null);
             var shardInput = repaired.createInputTopic(repairedTopics.shards(), keys.serializer(), bytes.serializer());

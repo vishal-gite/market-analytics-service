@@ -1,5 +1,7 @@
 # Codebase navigation
 
+Batch 3 starts with `PointInTimeVolatility.calculate`, `PointInTimeIvHistory` and `PointInTimeSurface`. Read the [current calculation boundary](../architecture/LOW_LEVEL_DESIGN.md#batch-3-point-in-time-calculations) and [review ledger](../11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3) before adding a live or historical caller.
+
 For Batch 2 begin with `pricing.blackscholes.BlackScholesFormula`, `pricing.iv.BrentImpliedVolatilitySolver`, and `pricing.service.AlignedOptionValuation`. These own the shared math, inversion and input-quality boundary respectively. [Numerical conventions](../quantitative-specification/MATHEMATICAL_SPECIFICATION.md#batch-2-executable-conventions) · [Reproduction](../quantitative-specification/NUMERICAL_VALIDATION_STANDARD.md#batch-2-reproduction)
 
 For Batch 1 start with [`ingestion.shadow`](../../src/main/java/com/marketanalytics/ingestion/shadow). Read `MbdcObservationDecoder.decode` with `ReferenceSnapshot.resolve`, then `ShadowTopology.build`, `RoutingPlan` and `ShardHistory`. The [LLD](../architecture/LOW_LEVEL_DESIGN.md#current-batch-1-shadow-implementation) maps the methods and stores. The [shadow tests](../../src/test/java/com/marketanalytics/ingestion/shadow) cover fixture decoding, task routing and selected real Kafka behavior. Keep legacy math and external publication on their current paths until the corresponding batch is authorized.

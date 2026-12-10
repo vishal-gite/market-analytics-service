@@ -33,6 +33,22 @@ class EuropeanKernelTest {
     }
 
     @Test
+    void smallPremiumRequiresVolatilityConvergenceAndTickUncertaintyIsSeparate() {
+        var input = new Input(BLACK_SCHOLES_MERTON, true, 100, 115, 7.0 / 365, 0, 0);
+        double premium = BlackScholesFormula.prepare(input).price(.20);
+        assertEquals(1.23876e-7, premium, 1e-12);
+        var solver = new BrentImpliedVolatilitySolver(100, 1e-6, 0, 5);
+        var mathematical = solver.solve(input, premium);
+        assertEquals(CONVERGED, mathematical.status());
+        assertEquals(.20, mathematical.impliedVolatility(), 1e-7);
+        assertNull(mathematical.halfTickVolatilityUncertainty());
+        var tickUncertainty = solver.solve(input, premium, .05);
+        assertEquals(UNIDENTIFIABLE, tickUncertainty.status());
+        assertNull(tickUncertainty.impliedVolatility());
+        assertTrue(tickUncertainty.halfTickVolatilityUncertainty() > .05);
+    }
+
+    @Test
     void limitsTailsAndSolverDiagnostics() {
         var atm = new Input(BLACK_76, true, 100, 100, 1, -.02, .5);
         var model = BlackScholesFormula.prepare(atm);

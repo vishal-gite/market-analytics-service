@@ -21,12 +21,13 @@ public class RogersSatchellVolatilityCalculator {
         double sum = 0.0;
 
         for (OhlcBarObservation bar : bars) {
+            if (bar == null || !bar.isValidRealTradedBar()) return Double.NaN;
             double o = bar.open().doubleValue();
             double h = bar.high().doubleValue();
             double l = bar.low().doubleValue();
             double c = bar.close().doubleValue();
 
-            double term = (Math.log(h / c) * Math.log(h / o)) + (Math.log(l / c) * Math.log(l / o));
+            double term = (LogReturnCalculator.logRatio(h, c) * LogReturnCalculator.logRatio(h, o)) + (LogReturnCalculator.logRatio(l, c) * LogReturnCalculator.logRatio(l, o));
             if (!Double.isFinite(term)) {
                 return Double.NaN;
             }
@@ -37,16 +38,17 @@ public class RogersSatchellVolatilityCalculator {
     }
 
     public Double calculate(List<OhlcBarObservation> bars, double annualizationPeriodsPerYear) {
-        if (bars == null || bars.size() < 2 || annualizationPeriodsPerYear <= 0.0) {
+        if (bars == null || bars.size() < 2 || !Double.isFinite(annualizationPeriodsPerYear) || annualizationPeriodsPerYear <= 0.0) {
             return null;
         }
         double periodVariance = calculatePeriodVariance(bars);
         if (Double.isNaN(periodVariance)) {
             return null;
         }
-        if (!Double.isFinite(periodVariance) || periodVariance <= 0.0) {
+        if (!Double.isFinite(periodVariance) || periodVariance < 0.0) {
             return null;
         }
-        return Math.sqrt(periodVariance * annualizationPeriodsPerYear);
+        double annual = periodVariance * annualizationPeriodsPerYear;
+        return Double.isFinite(annual) ? Math.sqrt(annual) : null;
     }
 }

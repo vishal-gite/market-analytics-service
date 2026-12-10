@@ -35,7 +35,11 @@ public final class AlignedOptionValuation {
             }
         }
     }
-    public record Volatility(double value, String reference, ValuationKind kind) {
+    public enum VolatilityOrigin { OBSERVED, ESTIMATED, ASSUMED }
+
+    public record Volatility(double value, String reference, ValuationKind kind, UUID applicableId,
+                             Instant asOf, Instant knownAt, Instant windowStart, String method,
+                             String sourceVersion, String datasetRevision, VolatilityOrigin origin) {
         public Volatility {
             if (!Double.isFinite(value) || value < 0 || !named(reference) || kind == null) {
                 throw new IllegalArgumentException("Invalid independent volatility");
@@ -67,6 +71,9 @@ public final class AlignedOptionValuation {
             return unavailable(aligned.reason(), valuationTime, a, b, terms);
         }
         if (!validTerms(terms, a, knowledgeCut)) {
+            return unavailable(Reason.MISSING_REFERENCE, valuationTime, a, b, terms);
+        }
+        if (independent != null && !trustedVolatility(independent, a, valuationTime, knowledgeCut)) {
             return unavailable(Reason.MISSING_REFERENCE, valuationTime, a, b, terms);
         }
         if (!valuationTime.isBefore(terms.expiry())) {
@@ -105,7 +112,8 @@ public final class AlignedOptionValuation {
         var byPrice = new HashMap<BigDecimal, Calibration>();
         premiums(a, quote, valuationTime, policy).forEach((source, price) -> calibrations.put(source,
                 byPrice.computeIfAbsent(price.stripTrailingZeros(), ignored -> {
-                    var solved = solver.solve(input, price.doubleValue());
+                    var tick = a.instrument().tickSize();
+                    var solved = solver.solve(input, price.doubleValue(), tick == null ? 0 : tick.doubleValue());
                     return new Calibration(price, solved, solved.isSuccess()
                             ? prepared.evaluate(solved.impliedVolatility()) : null);
                 })));
@@ -156,10 +164,23 @@ public final class AlignedOptionValuation {
         return terms != null && option.instrument().canonicalId().equals(terms.contractId())
                 && option.instrument().specVersion().equals(terms.specVersion())
                 && option.quality().referenceGeneration().equals(terms.generation())
-                && terms.expiry() != null && terms.knownAt() != null && !terms.knownAt().isAfter(knowledgeCut)
+                && terms.expiry() != null && terms.expiry().equals(option.quality().effectiveExpiry())
+                && terms.knownAt() != null && !terms.knownAt().isAfter(knowledgeCut)
                 && option.instrument().expiry().equals(terms.expiry().atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalDate())
                 && named(terms.rateReference()) && named(terms.yieldReference())
                 && Double.isFinite(terms.rate()) && Double.isFinite(terms.yield());
+    }
+
+    private static boolean trustedVolatility(Volatility vol, CanonicalObservation option, Instant cut, Instant knownCut) {
+        return (option.instrument().canonicalId().equals(vol.applicableId())
+                || option.instrument().underlyingId().equals(vol.applicableId()))
+                && vol.asOf() != null && vol.knownAt() != null && !vol.asOf().isAfter(cut)
+                && !vol.knownAt().isAfter(knownCut) && !vol.knownAt().isBefore(vol.asOf())
+                && (vol.windowStart() == null || !vol.windowStart().isAfter(vol.asOf()))
+                && vol.origin() != null && named(vol.method()) && named(vol.sourceVersion())
+                && (vol.origin() != VolatilityOrigin.ESTIMATED
+                    || vol.windowStart() != null && named(vol.datasetRevision()))
+                && (vol.kind() == ValuationKind.ASSUMPTION_BASED_VALUATION) == (vol.origin() == VolatilityOrigin.ASSUMED);
     }
 
     private static boolean named(String value) { return value != null && !value.isBlank(); }

@@ -1,5 +1,13 @@
 # Mathematical specification
 
+## Batch 3 executable conventions
+
+M17–M22 reuse the existing estimators with finite OHLC checks and exact zero variance. Close-to-close requires at least two true adjacent close returns. Parkinson, Garman–Klass and Rogers–Satchell use all accepted window OHLC bars. Yang–Zhang uses successive verified daily sessions and one additional prior close. Intraday realized variance in the explicit window is the unannualized sum of squared adjacent close returns and carries its coverage window. The caller supplies frequency and annualization. Range and daily estimators retain their individual statistical assumptions.
+
+For M23, prior samples use an exact contract/model/premium/reference/version cohort, a strict prior event-time cutoff and a knowledge cutoff. Percentile ties use midpoint rank and a flat sample has no IV rank. Volatility and variance comparisons require a common explicit horizon and convention. M24 uses OTM observed legs, total variance on forward log-moneyness, and bracketed Delta interpolation for RR25/BF25. M25 diagnostic checks are finite-grid checks. Calendar interpolation requires compatible slices at one market cut, and extrapolation is unavailable. SVI fitting remains conditional. M26 supports explicitly identified observed India VIX; official replication requires verified methodology and missing market inputs. M27 forecasting remains Service 4 work.
+
+IR-01 distinguishes the premium tolerance from local volatility conditioning. Verification uses a raw numerical volatility budget and a separate initial five-vol-point half-tick uncertainty limit. The half-tick diagnostic is local linear sensitivity, not a statistical confidence interval.
+
 ## Batch 2 executable conventions
 
 `BlackScholesFormula.Prepared` evaluates M01–M03 and M05–M12 per underlying unit. BSM varies spot and holds dividend yield fixed. Black-76 varies the supplied forward and holds it fixed under rate and elapsed-time shocks. The raw vector orders Delta, Gamma, annual elapsed Theta, raw Vega, raw Rho, Vanna, Volga and annual elapsed Charm. Point-scale factors are 0.01 for Vega, Rho and Vanna and 0.0001 for Volga. Daily Theta and Charm use the stated annual basis. At exact expiry the input coordinate gives a mathematical payoff. At zero vol, the deterministic payoff is the discounted bound. Both boundaries withhold the sensitivity vector pending separately specified limiting conventions.

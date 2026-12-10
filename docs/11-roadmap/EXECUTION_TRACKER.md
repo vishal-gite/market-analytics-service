@@ -1,5 +1,30 @@
 # Execution tracker
 
+## Prompt 7 remediation and Batch 3
+
+Starting revision `4465b08ad2acbb792eccf568a22702b0cc76c6af`. Baseline Maven accepted 145 discovered tests with 133 passed and 12 opt-in skips. Work includes bounded point-in-time completed-bar and surface calculations, with runtime release gates remaining separate.
+
+| Review finding | Source and scope |
+| --- | --- |
+| IR-01 | Brent residual acceptance now also checks local Vega and distance from the model bounds. Half-tick conditioning is separate from numerical convergence. |
+| IR-02 / IR-03 | Independent volatility carries identity, observation and knowledge times, origin, method and version. Alignment compares exact expiry with effective snapshot evidence. |
+| IR-04 | Frozen Java candle bucket alignment and revision chronology constrain admission. Attested session-close truncation is supported. |
+| IR-05 | The existing journal repartitions by upstream Java event UUID before the router dedup window. The fingerprint includes the canonical binding. A fresh shadow epoch is required. |
+| IR-06 | Quote retention distinguishes eviction, duplicate and outside-history outcomes. |
+| IR-07 | Resume preflight checks retained starts and ends and refuses nonempty input partitions missing a committed position. A durable topic-ID and changelog completeness attestation remains open. |
+
+Batch 3 calculators preserve explicit caller cuts. Full historical reprocessing and coordinated chain publication remain later batches.
+
+| Requirement | Implementation and evidence | Remaining gate |
+| --- | --- | --- |
+| M04 / FR04 | `ParityForwardCalculator` extracts a matched two-sided premium band independently of IV. A numerical fixture covers it. | Live eligibility depends on coherent cuts. Existing basis, carry and calendar spread are retained. |
+| M17–M22 / FR06 | `PointInTimeVolatility` uses the five calculator kernels and an intraday squared-return sum. Independent Decimal and correction fixtures verify the windows. | The caller supplies complete attested slots and retained originals/corrections. Incremental orchestration remains open. |
+| M23 / FR12 | `PointInTimeIvHistory` preserves inversion status, prior cohort, flat rank, tie percentile and same-horizon spreads. | Caller-owned history is required. Exact-contract history is not a constant-maturity series. |
+| M24–M25 / FR11 | `PointInTimeSurface` emits OTM slices, ATM and delta-wing interpolation, quote diagnostics and calendar checks. | Caller establishes cut coverage. Finite-grid diagnostics do not establish global no-arbitrage. SVI and extrapolation remain outside scope. |
+| M26 / FR14 | Explicit official VIX identity can yield a fresh observed index value with lineage. | Live VIX evidence remains unverified. Replication is conditional and M27 forecasting belongs to Service 4. |
+
+The isolated runtime tests cover duplicate and conflicting UUIDs across source partitions, transactional failure, restore and retained-input loss. Durable topic-ID attestation, compacted changelog completeness, direct fencing injection and shared-broker failure drills remain open.
+
 ## Batch 2 numerical implementation
 
 Baseline S2 `757fb70a35bc8699e0a7616fbea0ea137f73db77`, frozen S1 `b71d687e99ec9f610468795cbdced3d20a46358e`. Batch 1 reference refresh, progress vectors, authoritative handoff and shared-broker acceptance remain open.

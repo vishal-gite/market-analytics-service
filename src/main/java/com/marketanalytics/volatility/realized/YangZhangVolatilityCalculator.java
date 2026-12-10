@@ -26,7 +26,7 @@ public class YangZhangVolatilityCalculator {
                 || annualizationPeriodsPerYear <= 0.0) {
             return null;
         }
-        if (bars.stream().anyMatch(bar -> bar == null
+        if (bars.stream().anyMatch(bar -> bar == null || !bar.isValidRealTradedBar()
                 || !DAILY_TIMEFRAMES.contains(bar.timeframeCode().trim().toLowerCase()))) {
             return null;
         }
@@ -50,8 +50,8 @@ public class YangZhangVolatilityCalculator {
             OhlcBarObservation curr = bars.get(i);
             subBars.add(curr);
 
-            double ro = Math.log(curr.open().doubleValue() / prev.close().doubleValue());
-            double rc = Math.log(curr.close().doubleValue() / curr.open().doubleValue());
+            double ro = LogReturnCalculator.logRatio(curr.open().doubleValue(), prev.close().doubleValue());
+            double rc = LogReturnCalculator.logRatio(curr.close().doubleValue(), curr.open().doubleValue());
 
             overnightOrJumpReturns[i - 1] = ro;
             openToCloseReturns[i - 1] = rc;
@@ -83,9 +83,10 @@ public class YangZhangVolatilityCalculator {
         double k = 0.34 / (1.34 + ((double) (n + 1) / (double) (n - 1)));
         double yzPeriodVariance = varOvernight + (k * varOpenToClose) + ((1.0 - k) * varRogersSatchell);
 
-        if (!Double.isFinite(yzPeriodVariance) || yzPeriodVariance <= 0.0) {
+        if (!Double.isFinite(yzPeriodVariance) || yzPeriodVariance < 0.0) {
             return null;
         }
-        return Math.sqrt(yzPeriodVariance * annualizationPeriodsPerYear);
+        double annual = yzPeriodVariance * annualizationPeriodsPerYear;
+        return Double.isFinite(annual) ? Math.sqrt(annual) : null;
     }
 }

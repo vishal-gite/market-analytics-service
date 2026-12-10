@@ -29,14 +29,19 @@ public record CanonicalObservation(
                          Instant receivedAt, Instant processedAt, Instant knownAt, TimestampSource source) {}
 
     public record Quality(boolean eligible, Reason reason, boolean historicallyKnown, String referenceGeneration,
-                          boolean partial) {}
+                          boolean partial, Instant effectiveExpiry) {
+        public Quality(boolean eligible, Reason reason, boolean historicallyKnown, String referenceGeneration,
+                       boolean partial) {
+            this(eligible, reason, historicallyKnown, referenceGeneration, partial, null);
+        }
+    }
 
     public enum Reason {
         ACCEPTED, MALFORMED, UNSUPPORTED, SCHEMA_VERSION, AMBIGUOUS_IDENTITY, MISSING_REFERENCE,
         IDENTITY_CONFLICT, OUTSIDE_SESSION, EXPIRED, CLOCK_UNVERIFIED, FUTURE_TIMESTAMP, BAR_NOT_ELIGIBLE,
         INVALID_MARKET_VALUE,
         DUPLICATE, CONFLICTING_EVENT, STALE_CORRECTION, CONFLICTING_CORRECTION, OUTSIDE_RETENTION,
-        STALE_INPUT, EXCESSIVE_SKEW, INCOMPATIBLE_CLOCKS, RESOURCE_LIMIT
+        OUTSIDE_QUOTE_HISTORY, RETAINED_WITH_EVICTION, STALE_INPUT, EXCESSIVE_SKEW, INCOMPATIBLE_CLOCKS, RESOURCE_LIMIT
     }
 
     @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "kind")

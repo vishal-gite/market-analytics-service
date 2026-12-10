@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Orchestrates rolling OHLC bar histories and all five Realized Volatility estimators
- * across multiple forecasting horizons (5, 15, 30, 60 periods).
+ * across configured descriptive lookback windows.
  */
 @Service
 public class RealizedVolatilityService {
@@ -149,22 +149,21 @@ public class RealizedVolatilityService {
         SeriesKey key = new SeriesKey(normSymbol, normTf);
 
         NavigableMap<Instant, OhlcBarObservation> timeline = barStore.get(key);
+        if (windowPeriods < 1) throw new IllegalArgumentException("Expected a positive lookback");
+        int neededBars = (int) Math.min(maxRetainedBarsPerSeries, Math.max(2L, (long) windowPeriods + 1));
         List<OhlcBarObservation> rawSnapshot;
         if (timeline == null || timeline.isEmpty()) {
             rawSnapshot = List.of();
         } else {
             synchronized (timeline) {
-                rawSnapshot = new ArrayList<>(timeline.values());
+                rawSnapshot = new ArrayList<>(neededBars);
+                var bars = timeline.descendingMap().values().iterator();
+                while (bars.hasNext() && rawSnapshot.size() < neededBars) rawSnapshot.add(bars.next());
+                Collections.reverse(rawSnapshot);
             }
         }
 
-        // Slice the trailing (windowPeriods + 1) bars so we have windowPeriods bar-to-bar return intervals
-        int neededBars = Math.max(2, windowPeriods + 1);
-        List<OhlcBarObservation> windowSlice = rawSnapshot.size() > neededBars
-                ? rawSnapshot.subList(rawSnapshot.size() - neededBars, rawSnapshot.size())
-                : rawSnapshot;
-
-        SanitizedReturnSeries sanitized = logReturnCalculator.buildSanitizedSeries(windowSlice, normTf);
+        SanitizedReturnSeries sanitized = logReturnCalculator.buildSanitizedSeries(rawSnapshot, normTf);
         List<OhlcBarObservation> validBars = sanitized.validBars();
         List<BarReturnObservation> returnObs = sanitized.returnObservations();
 
@@ -185,6 +184,9 @@ public class RealizedVolatilityService {
                 : validBars;
 
         CloseToCloseEstimate c2c = closeToCloseCalculator.calculate(returnObs, periodsPerYear);
+        if (c2c.sampleSize() < windowPeriods) {
+            flags.add("INSUFFICIENT_ADJACENT_RETURNS:" + c2c.sampleSize() + "/" + windowPeriods);
+        }
         Double parkinson = parkinsonCalculator.calculate(trailingBars, periodsPerYear);
         Double garmanKlass = garmanKlassCalculator.calculate(trailingBars, periodsPerYear);
         Double rogersSatchell = rogersSatchellCalculator.calculate(trailingBars, periodsPerYear);
@@ -193,6 +195,8 @@ public class RealizedVolatilityService {
         Double latestOneBarReturn = !returnObs.isEmpty()
                 ? returnObs.getLast().intradayCloseToCloseReturn()
                 : null;
+
+        if (latestOneBarReturn != null && !Double.isFinite(latestOneBarReturn)) latestOneBarReturn = null;
 
         Double cumulativeWindowReturn = null;
         if (trailingBars.size() >= 2) {

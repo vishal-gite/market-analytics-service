@@ -15,7 +15,7 @@ public class ParkinsonVolatilityCalculator {
     private static final double FOUR_LN_2 = 4.0 * Math.log(2.0);
 
     public Double calculate(List<OhlcBarObservation> bars, double annualizationPeriodsPerYear) {
-        if (bars == null || bars.size() < 2 || annualizationPeriodsPerYear <= 0.0) {
+        if (bars == null || bars.size() < 2 || !Double.isFinite(annualizationPeriodsPerYear) || annualizationPeriodsPerYear <= 0.0) {
             return null;
         }
 
@@ -23,16 +23,18 @@ public class ParkinsonVolatilityCalculator {
         double sumLogRangeSq = 0.0;
 
         for (OhlcBarObservation bar : bars) {
+            if (bar == null || !bar.isValidRealTradedBar()) return null;
             double high = bar.high().doubleValue();
             double low = bar.low().doubleValue();
             if (high <= 0.0 || low <= 0.0 || high < low) {
                 return null;
             }
-            double logHl = Math.log(high / low);
+            double logHl = LogReturnCalculator.logRatio(high, low);
             sumLogRangeSq += (logHl * logHl);
         }
 
         double variancePerPeriod = sumLogRangeSq / ((double) n * FOUR_LN_2);
-        return Math.sqrt(Math.max(0.0, variancePerPeriod) * annualizationPeriodsPerYear);
+        double annual = variancePerPeriod * annualizationPeriodsPerYear;
+        return Double.isFinite(annual) ? Math.sqrt(annual) : null;
     }
 }

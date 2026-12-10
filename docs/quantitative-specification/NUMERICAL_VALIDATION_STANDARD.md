@@ -1,5 +1,7 @@
 # Numerical validation standard
 
+Run `python verification/batch3_oracle.py` for independent 45-digit M17–M21 arithmetic. `PointInTimeVolatilityTest` compares all five outputs with a 1e-10 volatility budget and exercises a shortened session bucket, flat series, missing evidence and future corrections. `PointInTimeSurfaceTest` exercises nonuniform strikes, total variance and observed-price diagnostics. Separate tests cover low-Vega versus tick conditioning and expiry/knowledge eligibility.
+
 ## Batch 2 reproduction
 
 Run `python verification/batch2_oracle.py` from repository root for the 55-digit Decimal price oracle and independently differenced Greeks. The two mandatory reference vectors and four negative-rate dividend/fixed-forward call/put examples are checked by `EuropeanKernelTest`. The test also runs two perturbation sizes and a seeded model-equivalence, convexity and conditioned IV sweep. Run `mvn -o -Dtest=EuropeanKernelTest,AlignedOptionValuationTest,BrentImpliedVolatilitySolverTest test` for focused acceptance.

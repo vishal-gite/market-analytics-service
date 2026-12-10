@@ -1,5 +1,7 @@
 # AI onboarding
 
+Read the [Prompt 7 ledger](../11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3) before integrating a volatility or surface caller. Research inputs require explicit calendar and knowledge evidence.
+
 Read the [Prompt 5.1 review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review) before connecting a numerical consumer. The pure alignment seam is available; the coordinated live handoff and runtime acceptance have separate gates.
 
 For shadow implementation or review, follow the [Batch 1 traceability](../11-roadmap/EXECUTION_TRACKER.md#batch-1-traceability) and [shadow runbook](../09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations). The current topology and target chain/historical processing have different acceptance gates.

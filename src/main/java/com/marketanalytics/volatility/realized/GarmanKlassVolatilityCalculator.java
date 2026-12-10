@@ -15,7 +15,7 @@ public class GarmanKlassVolatilityCalculator {
     private static final double TWO_LN_2_MINUS_1 = (2.0 * Math.log(2.0)) - 1.0;
 
     public Double calculate(List<OhlcBarObservation> bars, double annualizationPeriodsPerYear) {
-        if (bars == null || bars.size() < 2 || annualizationPeriodsPerYear <= 0.0) {
+        if (bars == null || bars.size() < 2 || !Double.isFinite(annualizationPeriodsPerYear) || annualizationPeriodsPerYear <= 0.0) {
             return null;
         }
 
@@ -23,13 +23,14 @@ public class GarmanKlassVolatilityCalculator {
         double sumTerms = 0.0;
 
         for (OhlcBarObservation bar : bars) {
+            if (bar == null || !bar.isValidRealTradedBar()) return null;
             double open = bar.open().doubleValue();
             double high = bar.high().doubleValue();
             double low = bar.low().doubleValue();
             double close = bar.close().doubleValue();
 
-            double logHl = Math.log(high / low);
-            double logCo = Math.log(close / open);
+            double logHl = LogReturnCalculator.logRatio(high, low);
+            double logCo = LogReturnCalculator.logRatio(close, open);
 
             double barTerm = (0.5 * logHl * logHl) - (TWO_LN_2_MINUS_1 * logCo * logCo);
             if (!Double.isFinite(barTerm)) {
@@ -39,9 +40,10 @@ public class GarmanKlassVolatilityCalculator {
         }
 
         double variancePerPeriod = sumTerms / (double) n;
-        if (!Double.isFinite(variancePerPeriod) || variancePerPeriod <= 0.0) {
+        if (!Double.isFinite(variancePerPeriod) || variancePerPeriod < 0.0) {
             return null;
         }
-        return Math.sqrt(variancePerPeriod * annualizationPeriodsPerYear);
+        double annual = variancePerPeriod * annualizationPeriodsPerYear;
+        return Double.isFinite(annual) ? Math.sqrt(annual) : null;
     }
 }

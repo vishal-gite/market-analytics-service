@@ -1,6 +1,7 @@
 package com.marketanalytics.ingestion.shadow;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.marketanalytics.ingestion.shadow.CanonicalObservation.Reason;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -22,16 +23,16 @@ final class ShardQuoteStore {
         this.capacity = capacity;
     }
 
-    void put(String instrument, CanonicalObservation observation, byte[] routed) {
+    Reason put(String instrument, CanonicalObservation observation, byte[] routed) {
         String row = prefix(instrument) + orderKey(observation);
         if (quotes.get(row) != null) {
-            return;
+            return Reason.DUPLICATE;
         }
         Long count = counts.get(instrument);
         if (count == null || count < capacity) {
             quotes.put(row, routed);
             counts.put(instrument, count == null ? 1L : count + 1);
-            return;
+            return Reason.ACCEPTED;
         }
         String oldest;
         try (var rows = quotes.range(prefix(instrument), upperBound(instrument))) {
@@ -43,7 +44,9 @@ final class ShardQuoteStore {
         if (row.compareTo(oldest) > 0) {
             quotes.put(row, routed);
             quotes.delete(oldest);
+            return Reason.RETAINED_WITH_EVICTION;
         }
+        return Reason.OUTSIDE_QUOTE_HISTORY;
     }
 
     static ShardHistory readHistory(ReadOnlyKeyValueStore<String, byte[]> store, String instrument, ObjectMapper json) {

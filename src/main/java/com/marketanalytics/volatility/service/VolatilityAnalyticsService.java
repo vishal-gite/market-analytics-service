@@ -364,10 +364,10 @@ public class VolatilityAnalyticsService {
             return null;
         }
 
-        BigDecimal midPrice = state.midPrice();
-        BigDecimal ltp = state.lastPrice();
-        BigDecimal primaryPrice = midPrice != null ? midPrice : ltp;
-        String priceSource = midPrice != null ? "MID_PRICE" : "LTP";
+        BigDecimal bid = state.bestBidPrice(), ask = state.bestAskPrice();
+        if (bid == null || ask == null || bid.signum() <= 0 || ask.compareTo(bid) < 0) return null;
+        BigDecimal primaryPrice = bid.add(ask).divide(BigDecimal.valueOf(2));
+        String priceSource = "MID_PRICE";
 
         if (primaryPrice == null || primaryPrice.compareTo(BigDecimal.ZERO) <= 0) {
             return null;
