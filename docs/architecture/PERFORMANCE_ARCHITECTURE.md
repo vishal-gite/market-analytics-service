@@ -1,0 +1,77 @@
+# Performance architecture
+
+All capacity numbers in this document are planning estimates and acceptance targets. No workload benchmark was executed during Prompt 4. Existing reported tests/live traces are insufficient for a throughput SLA. [Prior evidence](../archive/SERVICE-2-IMPLEMENTATION-STATUS.md) · [HLD profiles](HIGH_LEVEL_DESIGN.md#deployment-evolution)
+
+## Workload equations
+
+Count ingress broker events `E`, state accepts `U`, evaluated contracts `V`, solver calls `I`, Greek vectors `G`, output events `O`, persisted rows `P`. Count each vector and solver as one operation and count solver internal evaluations separately. Model across multiple hot underlyings. Illustrative assumptions:
+
+- 90% of ingress events update state, 40% are option changes and 50% of those admit local pricing work. Add 2,000/s bounded context-triggered evaluations across active underlyings. `U=.9E; V=.2E+2000; I=.5V; G=V; O=.1V; P=.5O`. Distinct instruments depend on subscription sets and repeated updates; report separately. Bid/ask/mid all-side publication can multiply solver work by three for that cohort.
+- CPU service demand assumptions, per event/result: 8µs ingest/routing/state, 3µs shared model pricing, 24µs per IV solve (includes iterative evaluation), 2µs Greek vector incremental, 10µs output encode and admission. `CPU=(8E+3V+24I+2G+10O)/1e6/.65` cores at 65% planned utilization. This simplified compute envelope excludes broker/storage/GC/coordination and surfaces; use those as separately allocated server resources. If measured processing cost triples, compute-core estimate triples. Add profiler measurements for JIT, cache eviction, lock waits and alloc/GC.
+- Example record sizes before compression: S1 source 600 B, S2 observation 450 B, combined routed/changelog 300 B per E (optimistic average to validate), compact output 1,200 B. Byte/s baseline `600E+450E+300E+1200O`; this sums one stream copy per path. Add read consumers, replication, context/control fan-out, checkpoint traffic, index/headers and lag replay. Storage uses S2 writes only, `(.75E+1.2O)×22,500/10^6` decimal GB at nominal 375-minute accounting session and RF1 pre-compression. Calendar actual minutes can exceed this example. With RF3 and compression ratio .5, multiply by 1.5 for replicas before headers/indexes. No own new table takes that volume automatically.
+
+| E/s | V/s | I/s | G/s | V+I+G | O/s | Illustrative cores | Path MB/s | S2 log gross GB/session |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 2,200 | 1,100 | 2,200 | 5,500 | 220 | 0.07 | 1.61 | 22.8 |
+| 5,000 | 3,000 | 1,500 | 3,000 | 7,500 | 300 | 0.14 | 7.11 | 92.5 |
+| 10,000 | 4,000 | 2,000 | 4,000 | 10,000 | 400 | 0.23 | 13.98 | 179.6 |
+| 25,000 | 7,000 | 3,500 | 7,000 | 17,500 | 700 | 0.50 | 34.59 | 440.8 |
+| 50,000 | 12,000 | 6,000 | 12,000 | 30,000 | 1,200 | 0.95 | 68.94 | 876.1 |
+| 100,000 | 22,000 | 11,000 | 22,000 | 55,000 | 2,200 | 1.84 | 137.64 | 1746.9 |
+
+At 5k ingress, `4500` accepted state updates and `150` query rows/sec at the chosen sampling policy. At 400 B/row, 150×22,500×400=1.35 GB/session of payload before row/index/WAL overhead. Using 1.5–3× for hot storage yields ~2–4 GB/session; measure WAL and compression separately. For 750 sessions, a 150-row/s historical analytical cohort is ~2.53B rows. At 80–200 compressed B/row, ~203–506 GB and ~1,510–3,770 files of 128 MiB if well packed, before metadata and small-file loss. This intentionally high all-session example motivates explicit cohorts/timeframes/output policies. Halving sampling frequency roughly halves projected storage. Count by expiry/asset scope and data completeness. Redis cache estimate 5k instruments × 4 families × 2 KiB ≈39 MiB payload plus overhead/replication; cap initially ~128 MiB in A, benchmark key/value actuals.
+
+### Compute-only pressure bands
+
+Compare a hypothetical mix of 1 price + 1 vector + 1 IV per group (29µs) and the separate worst case all-IV (24µs each). Do not infer ingress capacity from this table. Effective compute cores at 65%, excluding infrastructure.
+
+| Calculations/min | Per sec | Cores, mixed | Cores, IV-only |
+| ---: | ---: | ---: | ---: |
+| 1,000,000 | 16,667 | .25 | .62 |
+| 5,000,000 | 83,333 | 1.24 | 3.08 |
+| 10,000,000 | 166,667 | 2.48 | 6.15 |
+| 30,000,000 | 500,000 | 7.44 | 18.46 |
+| 60,000,000 | 1,000,000 | 14.87 | 36.92 |
+
+1k and 5k ingress are initial pilot/load gates, not measured subscription rates. Verify live recordings and peak cohorts first. 10k and 25k are burst/regression scenarios; 50k/100k are stretch and accelerated replay research, not initial production promises. Preserve prior 16.7k/50k event/s targets as future acceptance scenarios separate from analytical operations. The older reported partial runs do not establish these loads on the frozen commit.
+
+## Fan-out, partitions and recovery
+
+Let two active underlyings each have N contracts distributed across expiries and the same effective spot update rate f. Naive pricing and Greek vectors each cost `2Nf`; IV also costs this much under a full inverse-reprice policy. At 29µs per triple, 100k triples/s cost ~4.46 planned compute cores and 1M costs ~44.6, before ingress, transfer, state and output. If every option result emits 1,200 B, they respectively require 120 MB/s and 1.2 GB/s of uncompressed publication alone.
+
+| N per underlying | f=10 Hz V,G,I each | f=100 Hz each | f=500 Hz each |
+| ---: | ---: | ---: | ---: |
+| 100 | 2,000 | 20,000 | 100,000 |
+| 500 | 10,000 | 100,000 | 500,000 |
+| 1,000 | 20,000 | 200,000 | 1,000,000 |
+
+At N=500/f=100, 100k contracts × 256 B touched per evaluation is 25.6 MB/s optimistic payload traffic (layout, cache misses and copies increase practical memory traffic). Packing many expiries on one underlying owner overloads one task. A two-tier plan dedicates selected chains to 4–16 shards (measure), broadcasts only eligible reference/context deltas per distinct affected shard, and caps each shard's latest budget. Example: 2 × 8 shards × 100 context/s = 1,600 context deliveries/s; at 240 B ≈384 kB/s before replication. Coalesce derived latest slots, initially 100ms for approved cohorts, with independent option-quote triggers and no coalescing of admitted journal facts. 2×500 at 10 eligible slots/sec yields 10k context evaluations/s if all admitted; a global cap of 2k in the planning model therefore requires a rotating priority budget and explicit incomplete/latest coverage. Never publish those rates as full universe coverage. Calculate surface batches independently, serialize commit and result ownership, and promote approximate Taylor paths only after measured error/band and later exact check.
+
+Partition sizing `P ≥ ceil(r × hotSkew / testedPartitionServiceRate)` plus independent broker bytes/sec and requested worker concurrency. Example at 25k ingress, worst hot partition twice average and 4k/s measured capacity assumption ⇒ ≥13 partitions; 16 initial executes median case but must be tested. At 100k ⇒ ≥50 and candidate 64, plus explicit epoch and partition map migration. Measure actual skew by input/topic and stage, max shard service rates, hot expiry+strike distribution and chained context pressure. Because first-stage input partitions are frozen, S2 cannot scale that stage beyond available upstream source partitions by adding downstream partitions.
+
+Memory envelope illustration: 5k live contracts ×64 updates ×256 B ≈82 MB raw snapshots; state index, context, candles, queues, local store caches and heap overhead can multiply this. Budget 2–4 GiB S2 JVM/container in A including off-heap and buffers, and warm state disk separately. Tune after histograms. With replay generation rate λ and catch-up µ, restore-to-current estimate = state bytes/restore throughput + lag records/(µ−λ). Example 1 GB at 100 MB/s ≈10s plus 60k/(8k−5k)=20s, ignoring rebalance/IO/commit detection; if µ≤λ drain never finishes. Disk log plus state-store restore traffic is part of acceptance, and cold prefix loss causes explicit unavailable state. Configure capture retention longer than measured outage/catch-up budget or hold release.
+
+## Latency objectives and measurement design
+
+Targets below apply to Profile B, 16 physical cores/64 GiB/NVMe, 6 live cores, in-region/LAN same-host broker first benchmark, 5k ingress/s, declared mix above, warmed JVM, Kafka end-to-end separate from isolated compute. Measure p50/p95/p99/p99.9/max and backlog for each class, with event-validity and load bucket tags.
+
+| Class / timing boundary | Planning p50 / p95 / p99 / p99.9 | Max/queue policy |
+| --- | --- | --- |
+| Quote-derived in-memory calculation after alignment | .02/.10/.25/1 ms | Record actual max; actor queue p99 ≤10ms under accepted load |
+| BSM/Black-76 kernel | 3/10/25/100 µs | Record tails by input regime and execution mode |
+| Complete Greek vector after aligned input | 5/15/40/150 µs | Shared intermediates validated independently |
+| IV solve per valid side | 25/100/250/1000 µs | Report iterations, no guessed result on cap/stop, prevalence by regime |
+| Cross-instrument snapshot select/validate | .05/.25/1/3 ms | Excludes waiting for new inputs, deadline/missing metrics separate |
+| Option-chain cut request to eligible merged result | 50/150/300/750 ms | Absolute 1s cutoff initial; report partial and missing generations |
+| Surface job admission through result | 150/500/1000/3000 ms for ≤200 valid IV points | Measured queue+compute; cap jobs/iterations by policy, emit failure |
+| S2 source-consumed observation through analytical Kafka commit | 35/85/150/300 ms for eligible contract-local outputs | Record actual max and availability; encompasses stage transactions; report per-stage queue. Initial p99 lag age ≤250ms steady, <5s after planned burst, verify. |
+| Committed S2 result through S3 broker consumption/availability | 20/75/200/500 ms pilot objective, independent S3 deployment gate | Measure consumer lag, S3 durable write and serving separately |
+| Historical chunk | Measure p50/p95/p99/p99.9/max start through sealed part; p95 planning ≤60s at ≤50k eligible rows on 4 cores | Document skew, overlap and object-store time. Throughput min acceptance based on agreed cohort/time budget. |
+
+Broker→S1 receipt and S1 publish/append→S2 poll measured independently with clock uncertainty and instrument provenance. No S2 control over exchange or network. S2 queue wait, align, serialized state/compute latency, commit, then S3 sink times are recorded separately. Use meaningful load windows and sampling, separate error/timeout populations and record max including rebalance. Do not add individual p99s and claim pipeline p99. Sub-ms pure/in-memory work is a test objective independent of transport/durability. Tune Streams commit p99 vs durable recovery and staged latency, never disable durability invisibly.
+
+## Resource control and experiments
+
+Paused/backpressured source partitions keep polling via framework. Bound queues, task-local dirty state, context fan-out and engine CPU per role. When behind, preserve source observations and required correction work, shed optional refits/refresh latest cadence before dropping outputs. Mark latency/service degradation and exact affected windows. Pool quotas, DB connection limits, object bandwidth, historical concurrency and disk reserve isolate workloads. Shut down cleanly with bounded drain/fencing; a transaction abort rolls work into durable retry. Virtual threads may assist blocking REST/object calls only with semaphores and measured carrier behavior.
+
+JMH kernel cases BSM, Black-76, all Greeks, IV, skew/surface, batch/scenario, with result consumption, representative chain, expiry/volatility tails, valid and nonconvergent cases, multiple forks/warm-ups/alloc stats. JFR for heap, GC, off-heap, lock and flame graphs. Integration workload uses deterministic source fixtures and recorded anonymized/synthetic mix with agreed ground truth. Test 30-minute sustained, 60-second burst, 6-hour soak and simultaneous historical. Baseline vs optimized Java, then optional SIMD/Rust across same tolerances, topology, role limits and hardware as in [ADR 19](TECHNOLOGY_DECISIONS.md). Production-scale claims require real brokers/sinks and repeatable tails, historical measurements and failure gates.

@@ -1,0 +1,16 @@
+# AI onboarding
+
+Read in this order before editing:
+
+1. [Root README](../../README.md) and [AGENTS.md](../../AGENTS.md).
+2. [Project context](../onboarding/01_PROJECT_UNDERSTANDING.md).
+3. [Current implementation inventory](../onboarding/04_SERVICE_2_INITIAL_UNDERSTANDING.md).
+4. [Mathematics and validation](../quantitative-specification/MATHEMATICAL_SPECIFICATION.md).
+5. [Current architecture](../architecture/CURRENT_ARCHITECTURE.md) and [target HLD](../architecture/HIGH_LEVEL_DESIGN.md).
+6. [Frozen MBDC contracts](../integration-audit/08_INTEGRATION_AUDIT_SUMMARY_AND_READINESS.md).
+7. [Service 3 output contracts](../architecture/DATA_AND_EVENT_CONTRACTS.md#public-v2-envelope).
+8. [Architecture decisions](../architecture/TECHNOLOGY_DECISIONS.md).
+9. [Roadmap and execution tracker](../11-roadmap/EXECUTION_TRACKER.md).
+10. [Known issues](../integration-audit/07_SERVICE_2_INTEGRATION_GAP_REGISTER.md), [test gates](../architecture/TESTING_STRATEGY.md) and [affected source](CODEBASE_NAVIGATION.md).
+
+For math edits, open the relevant golden fixture and implementation gap before deciding what to retain. For migration work, distinguish existing source from proposed method signatures. Read archive reports only when their dated runtime evidence is needed.

@@ -1,0 +1,100 @@
+# Service 2 low-level design
+
+**TARGET — proposed design and migration.** Class tables identify existing source separately.
+
+Package names are under `com.marketanalytics`. Existing classes retain their names unless a replacement is identified. Interfaces below are contracts for implementation, with Java types illustrative where field semantics are defined in [event contracts](DATA_AND_EVENT_CONTRACTS.md). Reuse Prompt 3 [gap analysis](../quantitative-specification/IMPLEMENTATION_GAP_ANALYSIS.md) for full method evidence.
+
+## Roles, entry points and state
+
+| Package / classes | API or method contract | Ownership, failure and reuse |
+| --- | --- | --- |
+| `ingestion`: MarketEventEnvelopeDeserializer, NormalizedTickDeserializer and candle/correction deserializers; add S1IngressProcessor | `decode(RawRecord): DecodeOutcome`; `route(VerifiedObservation, RoutingPlan): RoutedRecords` | Pure validation retains all relevant fields and raw references. Kafka task owns ingress logical duplicate state. Typed invalid/unmapped results go to retry or quarantine. Reuse schema and trace checks; remove L1/Redis dedup as source of durability after cutover. |
+| `instrument`: InstrumentRegistryService, InstrumentMasterSnapshotClient, MarketDataCalendarClient; add EffectiveReferenceCatalog | `resolve(SourceIdentity, eventAt, knownAt): Resolution`; `contractSpec(InstrumentId, effectiveAt, knownAt)`; `calendar(ContractId, sessionDate)` | Registry generation is immutable and published through control records. Keep versioned known/effective intervals and provider binding, exact revision and assumptions. Fetch/validate off numerical path; unsupported historical metadata returns unavailable. |
+| `marketstate`: replace authoritative InMemoryMarketStateStore/RedisMarketStateStore with ShardStateStore | `apply(RoutedObservation): StateChange`; `select(DependencySet, Cutoff): Selection` | Owner task writes sharded state only. Bounded sorted rings keyed by logical contract + source version; quote side/depth, OI, volume and bar identities tracked separately. Latest cache facade remains optional. Old stores serve compatibility only until Batch 6 retires token-first route. |
+| `synchronization`: MarketSnapshotBuilder, UnderlyingOptionAligner, SpotFuturesAligner, OptionChainAligner | `align(SelectRequest, StateView, AlignmentProfile): AlignedSnapshot` | Pure selection. Explicit incomplete, stale, skewed or provisional result; schedule retry on new relevant state. No blocking reads inside math. Capture stable input refs, quality and cut. |
+| `analytics.trigger`: replace AnalyticsTriggerCoordinator dispatch with DependencyScheduler, ContextRouter and ChainCutCoordinator | `onChange(StateChange): WorkIntents`; `onSlot(Slot): WorkIntents`; `assemble(CutSpec, List<ShardPartial>): ChainInput` | Reuse trigger configuration and bounded selection concept. V4 trigger repository remains legacy only. Transactional state owns pending epochs, dirty sets and delayed retries. Task input/output includes version; fenced stale work cannot publish over newer or duplicate results. |
+| `publishing`: AnalyticsPublicationFacade, AnalyticsPublicationService, AnalyticsOutboxRepository, AnalyticsOutboxPublisher; add StreamResultPublisher and LatestProjectionConsumer | `emit(AnalyticalObservation): OutputRecord`; `applyBatch(DurablePrefix): ProjectionReceipt` | Live Kafka processing commits results in Kafka. Preserve JDBC+outbox for DB-originated manifests and authorized legacy/API path where DB transaction owns publication. Project accepted result identity to Timescale; update Redis asynchronously. |
+| `historical`: add ResearchRevisionClient, HistoricalJobCoordinator, HistoricalShardWorker, AnalyticalManifestRepository | `submit(ReplaySpec, idempotencyKey): JobRef`; `claim(worker,lease): ChunkLease`; `run(ChunkLease, PinnedInputs): PartReceipt`; `publish(JobRef): ManifestRef` | REST/presigned I/O on bounded executor, local sorted/deduped windows, SQL atomic fenced lease completion. Cancellation/retry/resume; no visibility before complete immutable manifest or explicit partial research revision. |
+| `api`: AnalyticsController and new historical endpoints | `getLatest(InstrumentId)`, `getChain(ChainKey)`, `submitReplay(ReplaySpec)`, `getJob(JobId)`, `getDataset(DatasetId, revision)` | Scoped reads from projection or sealed manifest. Existing token endpoints resolve current validated mapping. Explicit POSTs may request owner work and return 202 with status; never write from API process-local state. |
+
+## Numerical interfaces
+
+All kernel inputs validated before execution. Primitive `double` for transcendental price/Greek/variance, bounded primitive buffers for batch reduction, compensated or stable deterministic accumulation for sums, and strictly ordered iteration where reproducibility requires it. Canonical monetary fields at wire and persist use decimal/scale with explicit conversion. Integer ticks only for a verified exact lattice; quantities stay exact integer with overflow detection. No CDF approximation accepted without tail tests. Use high precision only in independent reference checks. Keep unrounded kernel value separate from display/tick rounding. Kernel package imports no Spring/HTTP/Redis/Kafka/database or clock. Existing model components may be Spring wrappers around one implementation.
+
+| Domain / planned signatures | Existing code and correction | Input/output, memory and tests |
+| --- | --- | --- |
+| `pricing` `price(ValuationInput,double): PriceResult`; `priceBatch(ValuationSoA, ResultBuffer)` after need | BlackScholesMertonModel, BlackScholesFormula, Black76Model, ForwardPriceResolver. Retain interior formulas; replace silent sigma floors and rounded internal forward. | Immutable model/type, x/K/T/r/q and declared σ source. Return unrounded model price, spot and discounted-bound intrinsic, validity. P0 independent bounds/parity and carry-equivalence tests. |
+| `pricing.iv` `solve(ValuationInput, PremiumObservation, SolverPolicy): IvResult` | BrentImpliedVolatilitySolver, ImpliedVolatilityBoundsValidator. Keep algorithm, repair endpoint/cap/iteration/price error handling. | Per-side result with convergence, residual, bracket and conditioning. Base valuation inputs do not depend on successful inversion. Crossed/stale/absent rejected upstream. |
+| `greeks` `evaluate(ValuationInput,double,GreeksConvention): GreekVector` | BlackScholesGreeksCalculator and named calculators; share price intermediates, add three Greeks, preserve model-coordinate tags. | Eight raw values, optional scaled fields and applicability. Test both models/sides, near-expiry limits and independently differenced derivatives. |
+| `volatility` `realized(EligibleBars,WindowPolicy): VarianceResult`; `surface(ChainInput,SurfacePolicy): SurfaceResult` | LogReturnCalculator, realized estimators, RealizedVolatilityService, ImpliedVolatilitySurfaceBuilder, risk reversal/butterfly/term structure; fix missing bars, YZ zero and invalid log-moneyness. | Per-cadence windows, explicit prior close and continuity, deterministic rolling sums; surface freezes one generation and calibrated/interpolated flags. Bounded periodic work in expensive lane. |
+| `futures` `basis(AlignedFutures): FuturesResult`; `parity(OptionPair,Discount): ForwardBand` | FuturesBasisCalculator, AnnualizedBasisCalculator, ImpliedCarryCalculator, FuturesAnalyticsService, InterExpirySpreadCalculator; add ParityForwardCalculator. | Simple/log separately, observed and derived forward separate. Option pair stays within one shard; compare bands before aggregation. |
+| `optionchain` `partial(ChainCutSpec,ShardView): ChainPartial`; `reduce(CutSpec,Partials): ChainResult` | OptionChainSnapshotBuilder, StrikePairingService, OiPcrCalculator, VolumePcrCalculator, MaxPainCalculator and completeness evaluator. | Expected/observed identities, sufficient statistics, ordered strikes and quality. PCR reduce counts, never means of shard ratios. Max Pain folds sorted OI strike data, does not average shard minima. |
+| `liquidity` `measure(DepthSnapshot,QuotePolicy): LiquidityResult` | LiquidityAnalyticsService and spread/depth calculators. Keep weighted microprice math; enforce consistent locked/crossed and missing-field policy. | Constant work over ≤5 levels, quote age explicit, volume reset baseline maintained by owner. No DB on per-tick path. |
+| `exposure` `measure(EligiblePositions,GreekVectors,ExposureConvention): ExposureResult` | New calculators reuse Greeks and typed quantity conversion. | Gross strike/expiry totals, null missing OI/units, explicit signed scenario confidence, P1. Exact reproducibility by ordered inputs. |
+| `attribution` `reprice(ValuationInput,Shocks): ScenarioResult`; `attribute(PairedStates,AttributionPolicy): AttributionResult` | New OptionPremiumAttributionCalculator reuses price/Greek kernels. | Exact, selected/full Taylor identity, components, approximation and market residual. Two coherent states or invalid result; no inferred flow. |
+
+```mermaid
+classDiagram
+  class MarketSnapshotBuilder {
+    align(SelectRequest, StateView)
+  }
+  class DependencyScheduler {
+    onChange(StateChange)
+    onSlot(Slot)
+  }
+  class OptionPricingKernel {
+    price(ValuationInput, volatility)
+  }
+  class GreekCalculator {
+    evaluate(ValuationInput, volatility)
+  }
+  class IvSolver {
+    solve(ValuationInput, PremiumObservation)
+  }
+  class HistoricalShardWorker {
+    run(ChunkLease, PinnedInputs)
+  }
+  DependencyScheduler --> MarketSnapshotBuilder
+  DependencyScheduler --> OptionPricingKernel
+  DependencyScheduler --> GreekCalculator
+  IvSolver --> OptionPricingKernel
+  HistoricalShardWorker --> OptionPricingKernel
+  HistoricalShardWorker --> GreekCalculator
+```
+
+## Scheduling and consistency
+
+1. Task records are serial by physical partition on owning stream thread. Locks cannot span partitions. Route through an immutable plan mapping logical shards to explicit partitions, with topic partition count and `topologyEpoch` in contract. Canonical underlying ownership precedes context routing. Relate futures by expiry and known-at contract terms. Use epoch migration with new topic partition count, shadow build, restore cut and exclusive output authority; no in-place repartition that breaks state association.
+2. Update context/quote state by eligible observation time and source identity, retaining bounded out-of-order history. Each tick changes facts immediately; dirty latest candidates are version-keyed, bounded and may coalesce. Work scheduling can use logged output-affecting timer commands. Persist schedule slot, context and candidate signatures in transactional state. Replay input alone cannot reproduce live scheduling decisions unless logged commands/selected observation references are replayed too.
+3. Calculate microstructure on eligible depth change, premium/IV on approved quote or valuation-state change, and time/carry on recorded configured slots or effective reference changes. Underlying/futures change marks affected option shards dirty. OI/volume-only changes update aggregation; Greeks need not recompute unless exposure requires newer approved vector. Candle completion updates volatility windows; correction invalidates affected window by bucket/version and pin. Session/spec changes expire/rebind state. Surface refits trigger on fresh full eligible generation and price/variance thresholds; no undocumented Taylor shortcut.
+4. The chain coordinator emits `CutSpec(cutId,cutoff,knowledgeCut,universeVersion,refVersion,contextSnapshotId,shardSet,routeEpoch,deadline)` and persists collect state. Router propagates sequenced source-partition progress/control markers to affected shards. A shard seals only after relevant markers establish routing progress to the requested vector, records its actual processed offsets and chooses inputs with eventAt and availability ≤ cut. All shards must report the same cut and generation, with partitions missing at deadline named. A Kafka offset cut does not certify exchange completeness or prevent later event-time arrivals; late eligible observations require a separate revision. Reject conflicting partial versions or finalization after deadline unless explicit replacement. Multi-expiry surfaces combine compatible generations.
+5. Initial in-memory bounds: 5,000 admitted live contracts/node, ≤64 ordered quote updates per contract or 10s (whichever evicts first), 2,000 control/backlog work items per task and 256 in-flight expensive/incoming jobs per worker JVM. Cap serialized bytes separately. Expiry/source expiry tombstones managed by logged control commands, with bounded previous versions and cold recovery. Limits are first benchmark inputs and may be revised; observe evictions and return unavailable on lost coverage. Context and daily bars have separate configurable window sizes sized by supported estimator. Historical bulk pre-roll must be explicit.
+6. Dedicated topics and processor instances isolate expensive surfaces/scenarios from hot state; immutable work payload pins input slice or sealed manifest with referenced version. Keep compile-time pure kernels shared. Cap work per poll/slot (start ≤64 contracts then yield and persist continuation). Long CPU jobs split by stable chunk or run on bounded worker/executor and send result intents through a permitted transactional handoff; no asynchronous calls into task state from foreign threads. Deadline/supersession rechecked at publication. Rebalance restores work from log, not from pending futures.
+
+### Partition cut protocol
+
+Implement progress markers as data in the same transactional routing stage that writes the affected shard records. An ingress marker identifies a committed source partition and its next-offset prefix after each earlier record has a disposition, including durable quarantine. The router carries an observation journal coordinate and emits progress for every relevant route, including idle routes on heartbeat. Any context owner emits its marker only after applying that source prefix and routing versions to the affected shards. A shard tracks prefixes by source and routing stage and can seal a CutSpec only when both quote and context progress meet its explicit vector. Unresolved required instruments and timed-out progress remain missing evidence. A late older observation with a coordinate beyond the cut remains outside that generation; a later correction can supersede it with a new generation. Pin the selected contexts and source coordinates in persisted lineage. Test idle, delayed, aborted, dropped-marker and skewed route scenarios. Any dedup indexed by source offsets must handle numeric gaps from aborted transactions.
+
+### Initial temporal profile
+
+≤1s matched-leg skew, depth ≤3s, spot ≤5s for startup liquid cohort tests. LTP ≤5s only if owner enables, genuine last-trade clock present, inside eligible quotes. Rates by effective and known timestamp, staleness by series policy; versioned rate assumptions distinct from observations. Re-evaluate on data arrival or logged time progression. Incomplete chain has coverage count and cut reason. Silent future-based backfill is barred.
+
+```mermaid
+sequenceDiagram
+  participant K as Input partition
+  participant S as Shard state owner
+  participant M as Pure kernel
+  participant C as Coordinator
+  K->>S: Observation / context version
+  S->>S: Validate, select aligned snapshot
+  S->>M: Immutable eligible inputs
+  M-->>S: Values and numerical status
+  S-->>K: Commit output and state with input offset
+  C->>S: CutSpec and expected routing progress
+  S-->>C: Same-cut partial or named missing inputs
+  C->>C: Merge eligible partials, seal once per cut
+```
+
+## Migration seams
+
+Add normalized and versioned types adjacent to existing models. Shadow new consumer groups, dedicated topic namespace and schema, observe source-equivalent counts. Move valid cohorts separately. Compare current outputs where mathematical contract agrees; document intentional corrections from Prompt 3. Switch one authoritative publisher per schema/topic and validate consumers before redirect. Keep backwards projection with legacy IDs only where mapping is lossless. Retire old in-memory/Redis authority and duplicate formulas after coverage and rollback criteria hold. Existing migrations remain historical. Add vetted migrations only within approved implementation batches. [Rollout](IMPLEMENTATION_ROADMAP.md) · [Test gates](TESTING_STRATEGY.md)

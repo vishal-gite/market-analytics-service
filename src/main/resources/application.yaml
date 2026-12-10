@@ -1,0 +1,63 @@
+spring:
+  application:
+    name: market-analytics-service
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/market_analytics}
+    username: ${SPRING_DATASOURCE_USERNAME:market_analytics}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+  flyway:
+    enabled: ${SPRING_FLYWAY_ENABLED:true}
+    connect-retries: ${SPRING_FLYWAY_CONNECT_RETRIES:30}
+    connect-retries-interval: ${SPRING_FLYWAY_CONNECT_RETRIES_INTERVAL:1s}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+server:
+  port: ${SERVER_PORT:8082}
+  shutdown: graceful
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-components: always
+      show-details: never
+      group:
+        readiness:
+          include: readinessState,db,redis,instrumentMaster,kafkaListenerStartupCoordinator
+analytics:
+  pricing:
+    model: ${ANALYTICS_PRICING_MODEL:BLACK_SCHOLES_MERTON}
+  kafka:
+    dlq-send-timeout-ms: ${ANALYTICS_KAFKA_DLQ_SEND_TIMEOUT_MS:5000}
+  synchronization:
+    max-option-futures-skew-ms: ${ANALYTICS_MAX_OPTION_FUTURES_SKEW_MS:1000}
+  trigger:
+    enabled: ${ANALYTICS_TRIGGER_ENABLED:true}
+    underlying-tick-enabled: ${ANALYTICS_TRIGGER_UNDERLYING_TICK_ENABLED:true}
+    option-tick-enabled: ${ANALYTICS_TRIGGER_OPTION_TICK_ENABLED:true}
+    futures-tick-enabled: ${ANALYTICS_TRIGGER_FUTURES_TICK_ENABLED:true}
+    startup-recovery-enabled: ${ANALYTICS_TRIGGER_STARTUP_RECOVERY_ENABLED:true}
+    max-contracts-per-underlying: ${ANALYTICS_TRIGGER_MAX_CONTRACTS_PER_UNDERLYING:100}
+    expiry-count: ${ANALYTICS_TRIGGER_EXPIRY_COUNT:1}
+    strike-count-each-side: ${ANALYTICS_TRIGGER_STRIKE_COUNT_EACH_SIDE:0}
+    worker-concurrency: ${ANALYTICS_TRIGGER_WORKER_CONCURRENCY:4}
+    queue-capacity: ${ANALYTICS_TRIGGER_QUEUE_CAPACITY:1000}
+    minimum-trigger-interval-ms: ${ANALYTICS_TRIGGER_MINIMUM_INTERVAL_MS:100}
+    max-retries: ${ANALYTICS_TRIGGER_MAX_RETRIES:2}
+    retry-delay-ms: ${ANALYTICS_TRIGGER_RETRY_DELAY_MS:250}
+    recovery-poll-interval-ms: ${ANALYTICS_TRIGGER_RECOVERY_POLL_INTERVAL_MS:5000}
+    shutdown-timeout-ms: ${ANALYTICS_TRIGGER_SHUTDOWN_TIMEOUT_MS:10000}
+  upstream:
+    market-data-service:
+      base-url: ${MARKET_DATA_BASE_URL:http://localhost:8080}
+      api-token: ${SERVICE1_API_TOKEN:}

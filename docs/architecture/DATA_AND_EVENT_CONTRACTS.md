@@ -1,0 +1,71 @@
+# Data and event contracts
+
+Baseline S1 topics and payloads are frozen. The [wire audit](../integration-audit/02_KAFKA_CONTRACT_AND_COMPATIBILITY.md) is authoritative for field-level source behavior and example fixtures.
+
+## Ingress and S2 Kafka topology
+
+| Source | Handling |
+| --- | --- |
+| `marketdata.ticks.normalized` | v1 TICK_NORMALIZED, key canonical or `kite:<token>`, nonce envelope event ID and payload token, nullable canonical and provider field absent in common live wire. Validate metadata/payload consistency. Resolve provider from approved channel/master evidence or unavailable status. Use observed exchange/last trade/receipt and timestampSource independently. |
+| `marketdata.candles.1m/.5m/.15m` | v1 closed bars with deliberate timeframe routing, OHLC/OI/tickCount and synthetic/closed flags. HTF optional only with verified deployment. Scope synthetic/missing bars as in Prompt 3. |
+| `marketdata.candles.corrected` | v1 before/after with correction ID and sequence, conditional operating support. Dedup logical correction independent of envelope nonce and apply monotonic bucket version. |
+| `marketdata.system.events`, `marketdata.quality.dlq` | Bare status/quarantine forms. Lifecycle hints and metrics only. Do not treat either as eligible quote input. |
+| `marketdata.historical.dataset-manifest`, `marketdata.historical.research-dataset-revision` | Manifest nested schema 4 and bare research revision, both deterministic IDs. Use as discovery hints with REST reconciliation; internal archive topics excluded. |
+| S1 REST | Authenticated active instruments, schedule, canonical scoped research data/export, coverage/quality/lineage and point-in-time available rates. Missing evidence emits reasoned quarantine or unavailable results. No cross-service SQL or modification of upstream topics/DB. |
+
+### Proposed S2 topic families
+
+Initial sizing (subject to release benchmark and infrastructure authorization). All S2 data topics enforce ACL and version validation. `<epoch>` suffix is required on explicit partition-map streams after route expansion; v1 here is internal schema, independent of public S3 v2. Group/app IDs distinct by role plus environment and epoch. Use canonical UTF-8 keys with explicit escape-free encoding or schema-defined length prefixes.
+
+| Topic | Key, partitions initially, retention intent | Work/consumer groups |
+| --- | --- | --- |
+| `s2.observation.v1` | canonical UUID or provider-qualified unresolved identity only in exception channel. 16, ≥48h plan subject to capacity. | Ingress Streams `s2-ingress-v1` validates and journals all admitted facts. Routing `s2-router-v1` keys option facts to partition map, context facts to canonical underlying owner. |
+| `s2.context.v1`, `s2.shard-input.v1.<epoch>` | 8 by underlying context; 16 by explicit shard partition mapping. Log session/control/reference versions and routed observations, retention ≥ recovery and shadow cut. | `s2-context-v1` emits admissible context versions/progress to subscribed shards; `s2-shard-v1-<epoch>` owns local state and recorded scheduling. |
+| `s2.chain-cut.v1.<epoch>`, `s2.chain-partial.v1.<epoch>` | 8 coordinator partitions keyed underlying/expiry. Cut commands enter through routing; replies include same-cut partial ID and shard/version. 48h planning. | `s2-chain-v1-<epoch>`; retain expected sets, deadline, immutable completions and correction lineage. |
+| `s2.expensive-work.v1` | 8 by scoped job key; immutable input refs or bounded payload. ≥ job retry SLA plus recovery margin (48h initially). | `s2-expensive-v1` scaled separately. Large historical job data stay out of Kafka. |
+| Managed state changelogs / repartitions | Per app/store epoch. Compacted where appropriate; tombstones retained through max restore time. Configure topology naming and compaction explicitly. | Restore in `read_committed`, preserve transaction window and offsets. |
+| `analytics.v2.instrument`, `analytics.v2.chain` | 16 canonical instrument, 8 underlying+expiry/chain scope. Append-only. 7d planning subject to S3 lag/rebuild evidence and disk. | S3 v2 later, S2 query projection groups. Types below. |
+| `analytics.v2.dataset-ready` | Dataset ID, 4, 30d planning | Manifest outbox; consumer reconciles via REST. |
+| `s2.quarantine.v1` | Source record identity, 4, 14d planning | Bounded reason codes, source coordinate/hash and restricted replay locator. Separate unresolved retry intent with TTL and audit outcome. |
+
+Transactions include sends and consumed offsets at each Kafka stage via Kafka Streams EOS v2. Consumers including projections use read_committed for S2 transactions, producer ack all with idempotence, version-tested commit intervals starting at 25–50ms, bounded in-flight and delivery timeout, and adaptive batching/compression after measurement. Start interoperable Snappy for S3-facing data if fixtures confirm codec support, compare LZ4/Zstd for internal traffic. No group falls back automatically to an older processing epoch or latest offsets after retained-source loss. Restore committed store state first. On transient failures pause/retry boundedly within healthy poll/transaction limits and resume; invalid input is quarantined durably without endless retry. Durable topic-to-topic progress markers and transactional gates protect handoffs; ordering exists only within partition. Events on different topics are correlated through explicit versions, cutoff and refs. Source Kafka logs store 48h ticks per frozen defaults; the journal aids replay across S2 outputs but cannot recover earlier S1 gaps. Consumer retention expiry is an explicit recovery exception.
+
+Legacy defaults remain `analytics.instrument.pricing`, `analytics.instrument.greeks`, `analytics.instrument.liquidity` and `analytics.options.chain` where deployed. Versioned new topics remove token identity ambiguity. Use shadow S3 fixtures and one active source for each semantic version after consumer acceptance. Dual publication, if required during validation, is to distinct consumer groups or identity-aware consumers with explicit version selection.
+
+## Public v2 envelope
+
+| Field group | Contract |
+| --- | --- |
+| Identity | `schemaVersion: int=2`, `eventType: enum`, `eventId: UUID`, `logicalKey: string`, `productType: enum`, `canonicalInstrumentId: UUID?`, `underlyingId: UUID?`, `scope: object` with venue, expiry ISO local date, strike decimal, optionType CE/PE and effectiveSpecVersion where applicable. Instrument output requires canonical identity; dataset output uses manifest scope. |
+| Time and lineage | `eventAt, cutoffAt, inputKnownAt, calculatedAt: ISO-8601 UTC Instants`, `timeMode: LIVE/AS_KNOWN/CORRECTED`, `inputs: array` of source topic/partition/offset or immutable source dataset/row ref, eventId, source timestamps/provenance and provider/token binding where known. Use `inputManifestRef` with digest for large cohorts. `inputKnownAt` is evidence-based maximum known input time, null if unknown. Publication append time and consumer receipt are separate. |
+| Model and revision | `modelId, formulaVersion, calculationConfigHash, referenceSnapshotId, universeVersion, topologyEpoch, sourceDatasetId?, sourceRevisionId?, snapshotId?, correctionId?, correctionSequence?, supersedesEventId?`. References include valuation input values or an immutable manifest capable of exact reconstruction. |
+| Quality | `validity`, `convergence`, `freshness`, `completeness`, `origin`, `reasons[]`, `sampled`, `intervalMs?`, `eligibleForPointInTime: boolean`, `coverage?: {expected,observed,eligible,missingShards}`. Invalid vs missing vs unsupported vs estimated explicitly separated. A corrected/stale result cannot accidentally be enabled for as-known joins. |
+| Values | Payload discriminated by eventType. Decimal value and price scale/unit explicitly represented (JSON decimal strings for monetary precision), i64 identifiers/counts encoded as canonical decimal strings where JavaScript precision risk exists. Nonmonetary dimensionless double numbers finite only. JSON null if unavailable, never NaN or implicit zero. |
+
+Stable logicalKey = canonical scope + type + mode + cutoff/schedule policy. Immutable eventId derived from canonical serialization of logicalKey, ordered input/revision digest, formula/config/quality contract version and applied correction. Use UUID namespace + versioned SHA-256 derivation or canonical hash-derived UUID, with cross-language fixtures. Retry and runtime time fields excluded from identity. `supersedesEventId` records official correction/recalculation linkage; differences in config create separate series. Projections must reject stale source version using comparator (mode/series, event cutoff, appropriate correction/version), never timestamp-only overwrite or infer order from a UUID. Tie conflicts emit diagnostics.
+
+Initial vocabulary for v2: `validity` = VALID/INVALID_INPUT/EXPIRED/UNAVAILABLE; `convergence` = NOT_APPLICABLE/CONVERGED/ZERO_VOL_LIMIT/OUTSIDE_BOUNDS/UPPER_LIMIT/BRACKET_MISS/NON_CONVERGENT; `freshness` = FRESH/STALE/UNSYNCHRONIZED/UNKNOWN; `completeness` = COMPLETE/PARTIAL/UNKNOWN; `origin` = OBSERVED/DERIVED/ESTIMATED/ASSUMPTION_SCENARIO/UNAVAILABLE. Side IV cells can carry their own status and diagnostics. A correction is lineage plus supersession, independent of quality. Derived latest snapshots carry the requested slot and actual cut, plus intentional sampling policy. Eligibility for point-in-time use requires supported known-at evidence within the requested cut, and is false if any mandatory input is unavailable. Consumers preserve unknown enum values for diagnostics and disallow them for eligibility until supported.
+
+| Event type | Payload fields and units |
+| --- | --- |
+| OPTION_VALUATION | Model price and intrinsic bases INR/unit, premium quote source, bid/ask/mid and eligible last-trade price/age; per-premium-side IV decimal with residual INR/unit, bracket, convergence; Greek vector raw named model coordinates and unit convention, day/point views optional. Group coherent pricing, IV and Greeks into one result; typed null for unavailable subvalues. |
+| FUTURES_ANALYTICS | Maturity/leg refs, spot, observed futures and parity/theoretical forwards (INR/unit or points), basis/relative/annual simple/log carry and spread/roll context. |
+| REALIZED_VOLATILITY / IMPLIED_SURFACE | Series/window/cadence, sample count, variance vs annual vol and units, overnight coverage; surface expiries, strikes or log-moneyness, forward, observed or estimated variance points and diagnostics. |
+| CHAIN_ANALYTICS | Sealed generation/cut, covered/expected universe, strike/expiry summaries, quote/IV status aggregates, OI/volume units, PCR and straddle summaries. Bound payload; paginate/manifest large strike grids. |
+| MICROSTRUCTURE | Quote values, depth count, spread/mid/microprice and relative spread/imbalance, age and volume baseline status. |
+| EXPOSURE / PREMIUM_ATTRIBUTION | Gross named exposure convention, optional explicit signed scenario ID; exact model and Taylor change, components, market change and separate residuals, currency per unit and optional verified lot scaling. |
+| ANALYTICAL_DATASET_READY | Dataset and revision IDs, input pin list or manifest, time mode, coverage, immutable part checksums, createdAt, eligibleForPointInTime flag and authenticated discovery URI. Zero row count explicit. |
+
+## Storage ownership, lifecycle and reads
+
+| Data | Authority and reason | Retention and shape |
+| --- | --- | --- |
+| Live admitted facts, context, owner history | Kafka observation/route logs + compacted changelogs; local stores materialize owner views | Proposed 48h hot journal starting point, bounded clocks/windows and expiry tombstones. Source references within retention or captured manifest for reproducible longer storage. Recovery from logs, no Redis lock. |
+| Published live output | Kafka durable result log; at-least-once projection into S2 Timescale keyed by immutable event ID/time and scoped indexes | User-facing history sampled to declared cadence and quality. Proposed 7d Kafka, 30d hot S2 query projection pending budget and retention approval. Long-term selected datasets in Parquet. No per-CDF outputs or every-scalar long-term storage. |
+| Latest queries | Redis optional latest + sequence comparator and bounded TTL; DB projection or unavailable on miss | Cache per scope/family, session/day TTL candidate; exact reproducibility from durable references. No unauthorized overlap with S1 or S3 namespaces. |
+| Configuration, leases, history and catalog | PostgreSQL S2 schema. Isolate ACL, pool, statement timeouts, storage quotas, indexes on jobs/status/lease and dataset/revision | Persist sealed manifests and versioned configs, immutable versions; archive policy approved before deletion. |
+| Historical results | S2 Garage bucket Parquet objects and sealed PostgreSQL manifest, immutable files | Partition by dataset/revision, date range, product bucket as justified. Start 128 MiB target with row groups and weighted coalescing; preserve schema, checksums and compressed file sizes. Conditional S2-owned Iceberg if scan/version requirements justify it. |
+
+Batch output PostgreSQL transaction seals manifest and enqueues dataset-ready outbox; publish only after objects confirmed and visible. Stale leases cannot finalize a part. An upload followed by failed commit leaves inert staged parts for audit/approved cleanup. Historical offset and live Kafka transaction never claim distributed atomicity with SQL/object storage. Projection upsert and idempotent receipt are one DB transaction, then offset durable-prefix commit; timeout ambiguity resolved by lookup/retry on same ID.
+
+Required APIs are existing latest analytics/chain/liquidity reads, optional latest surface read after P1, `POST /api/v2/analytics/replays` with idempotency key and bounded cohort, job status/cancel, dataset revision discovery and bounded Parquet export/read. Initial JSON page max 200 and no bulk REST; asynchronous download metadata contains expiry and authorized scope. Role-based service credentials separate readers, replay submitters and operators. Health probes report dependency and restore status without secrets. Read-only cohort discovery and redacted diagnostics are bounded. [Recovery and tests](TESTING_STRATEGY.md).

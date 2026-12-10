@@ -1,0 +1,36 @@
+# 08 Integration audit summary and readiness
+
+**READY FOR PROMPT 3 WITH DOCUMENTED LIMITATIONS**
+
+Source audit used the local frozen MBDC commit `b71d687e99ec9f610468795cbdced3d20a46358e`, verified before inspection. Source path references to MBDC are pinned to that commit. Current S2 is the extracted `market-analytics-service` tree. Git cannot report a commit or working-tree status for it. See [onboarding evidence](../onboarding/06_ONBOARDING_EVIDENCE_AND_OPEN_QUESTIONS.md).
+
+## Coverage and conclusions
+
+| Audit | Result |
+| --- | --- |
+| A Upstream inventory | Market-data payloads and consumer-facing historical/reference models traced from frozen source. Units and scale distinguished from data population. Live payload omits explicit provider fields and per-row quality status. [Inventory](01_UPSTREAM_DATA_INVENTORY.md) |
+| B Kafka | Structural compatibility for eligible v1 live tick/candle shapes. Identified identity, timestamp, null/default and correction gaps. Both lifecycle event families have deterministic IDs; manifest schema is v4. [Kafka](02_KAFKA_CONTRACT_AND_COMPATIBILITY.md) |
+| C–D Identity and time | Token binding loses upstream UUID. Current-master and latest-state selection are insufficient for replay. Preserve timestamp domains and availability separately. [Identity and time](03_INSTRUMENT_IDENTITY_AND_TEMPORAL_CONTRACT.md) |
+| E–F History and Dhan | Candle query/export supports scoped pinned revisions. Current S2 has a legacy token client only. Rolling history is mutable/snapshot-reporting, and one MAX(revision) outbox case can suppress archival changes. [History](04_HISTORICAL_DATA_INTEGRATION.md) |
+| G–H Reference and corrections | Rates, corporate actions, membership, active master and calendar have usable interfaces with population caveats. Weight/spec-history reads are absent. Corrections need logical dedup, sequence and downstream invalidation. [Reference and correction](05_REFERENCE_DATA_AND_CORRECTION_CONTRACT.md) |
+| I Analytical readiness | Eligible live valuation, volatility, chain and quote analytics can use existing inputs with required contract checks. Historical quote-driven and exact-expiry rolling calculations lack required inputs. [Dependency matrix](06_ANALYTICAL_INPUT_DEPENDENCY_MATRIX.md) |
+| J Output | Contract traced below. [Gap register](07_SERVICE_2_INTEGRATION_GAP_REGISTER.md) |
+
+The register has **3 critical, 5 high, 5 medium and 1 low** finding. Priorities for S2 are canonical/token binding, clock/last-trade fidelity, correction sequencing, strict field semantics, revision-pinned historical inputs and output lineage. Existing snapshot synchronization, token adapters, trigger ledger and outbox can be reused. Conditional upstream blockers are rolling archival correction completeness, public effective contract specs and constituent weights, and historical depth. The owner can defer dependent modules or restrict cohorts using presently supported data.
+
+## Service 2 output boundary
+
+- `AnalyticsEventEnvelope` wraps metadata and payload. `AnalyticsEventMetadata` preserves eventId/type, schemaVersion, analyticsRunId, token, underlyingSymbol, marketAsOfTimestamp, calculatedAt, sourceEventIds, master/model/config versions and publisher instance. `AnalyticsPublicationPayload` adds result/quality and, on pricing/Greeks paths, local InstrumentIdentity. A local identity is not the upstream canonical UUID. Source receipt timestamp and source IDs also have V3 JDBC persistence for option results. Input availability, per-input clock provenance, explicit provider mapping, dataset revision/snapshot pin and correction identity are not shared output metadata.
+- `AnalyticsPublicationFacade` and `AnalyticsTopicResolver` wire option pricing and Greeks (`analytics.instrument.pricing`, `analytics.instrument.greeks`), option chain (`analytics.options.chain`) and liquidity (`analytics.instrument.liquidity`). Resolver also declares volatility/surface/futures/quality destinations. Resolver declarations alone do not establish an active publisher for each. Kafka key defaults to underlying symbol else numeric token on the publisher path. Outbox persists topic, key, JSON and trace context along with snapshot transaction. Scheduled publication waits for Kafka acknowledgment and supports recovery, so consumers still require idempotency.
+- Redis stores latest snapshots under `analytics:snapshot:` plus entity key, with market-as-of ordering marker. V1/V3 JDBC tables persist results and local provenance; V2 outbox uses event UUID. `AnalyticsController` provides option processing and chain/liquidity reads and explicit publish endpoints. These interfaces support current operational results. Their keys and payloads do not define immutable historical analytical revisions. Equal-time change identity and downstream compatibility belong in Prompt 4.
+- Retain model/schema version and quality payloads while checking their values per publication family. Keep market-as-of, processing time, actual data availability and delivery semantics independently visible.
+
+[Output metadata](../../src/main/java/com/marketanalytics/publishing/model/AnalyticsEventMetadata.java), [facade](../../src/main/java/com/marketanalytics/publishing/service/AnalyticsPublicationFacade.java), [outbox worker](../../src/main/java/com/marketanalytics/publishing/service/AnalyticsOutboxPublisher.java), [Redis snapshot store](../../src/main/java/com/marketanalytics/publishing/redis/RedisAnalyticsSnapshotStore.java).
+
+## Evidence limits and follow-up
+
+- Read the six onboarding documents and used targeted frozen source, contract documentation, migrations and existing test fixtures. The 29-page PDF was available and used for input dependencies. Freeze ZIP remained unavailable in checked locations. Earlier test/acceptance reports provide reported evidence only.
+- Runtime fixtures needed later include instrument reuse/remapping, genuinely observed broker units and packet variants, timestamp and quote-age combinations, DLQ offset recovery, Redis interruption and rebalance, correction permutations, and populated pinned queries and exports across revisions. Verify broker topology, readiness and reference population before operational claims. Confirm Dhan live response shape and the source-derived rolling counterexample if that mode enters scope.
+- Some contracts remain unverified at wire/runtime level, including actual subscription coverage, per-provider lot/OI conventions, supported HTF delivery, exact historical availability, rate and calendar completeness, and existing export recovery after URL expiry. Source-derived payloads are illustrative.
+- Prompt 3 can audit Service 2 correctness with these integration boundaries. Owner decisions remain on the target cohorts, handling of missing/fallback values, which historical outputs require original-time availability, and whether to accept restricted rolling/reference functionality.
+- Workspace verification compared 774 pre-existing S2 files by checksum. The sole observed difference was IntelliJ's `.idea/workspace.xml`, which changed independently of the audit edits and was left in place. MBDC remained Git-clean at the frozen commit. No test, broker or infrastructure run was used to establish these conclusions.
