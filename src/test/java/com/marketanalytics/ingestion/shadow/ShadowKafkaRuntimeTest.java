@@ -38,6 +38,89 @@ class ShadowKafkaRuntimeTest {
     @TempDir Path state;
 
     @Test
+    void committedCutRunsThroughRealShardAndWorkerTopics() throws Exception {
+        String namespace = "s2-shadow-cut-" + UUID.randomUUID().toString().substring(0, 8);
+        var plan = routing(1);
+        var topics = ShadowTopology.Topics.from(namespace, plan.epoch());
+        var cutTopics = ShadowTopology.CutTopics.from(namespace, plan.epoch());
+        var broker = new EmbeddedKafkaKraftBroker(1, 1, TICKS)
+                .brokerProperties(Map.of("transaction.state.log.replication.factor", "1", "transaction.state.log.min.isr", "1",
+                        "offsets.topic.replication.factor", "1", "group.initial.rebalance.delay.ms", "0",
+                        "auto.create.topics.enable", "false"));
+        var metrics = new SimpleMeterRegistry();
+        try {
+            startIsolatedBroker(broker);
+            var names = new java.util.ArrayList<>(topics.all());
+            names.addAll(cutTopics.all());
+            broker.addTopics(names.stream().map(name -> new NewTopic(name, 1, (short) 1)
+                    .configs(Map.of("retention.ms", "3600000", "retention.bytes", "67108864")))
+                    .toArray(NewTopic[]::new));
+            String servers = broker.getBrokersAsString();
+            var expiry = EXPIRY.atTime(15, 30).atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant();
+            var coordinator = new ChainCutCoordinator(new com.marketanalytics.pricing.service.AlignedOptionValuation(
+                    new com.marketanalytics.pricing.iv.BrentImpliedVolatilitySolver(100, 1e-7, .0001, 5)));
+            var topology = new ShadowTopology(JSON, cutReferences(expiry), plan, topics, Clock.fixed(NOW, ZoneOffset.UTC),
+                    metrics, "private-cut-runtime-fixture", 8, Duration.ofMinutes(1)).buildCuts(cutTopics, coordinator, TICKS);
+            var settings = new ShadowConfiguration.Settings(servers, namespace, state.resolve("fixture.json"),
+                    state.resolve("cut-runtime"), true, 1, 8, Duration.ofMinutes(1), 4_294_967_296L, List.of(TICKS));
+            try (var admin = Admin.create(Map.of("bootstrap.servers", servers));
+                 var writer = new KafkaProducer<>(Map.of("bootstrap.servers", servers),
+                         Serdes.String().serializer(), Serdes.ByteArray().serializer());
+                 var reader = new KafkaConsumer<>(Map.of("bootstrap.servers", servers, "isolation.level", "read_committed"),
+                         Serdes.String().deserializer(), Serdes.ByteArray().deserializer())) {
+                names.add(TICKS);
+                var ids = admin.describeTopics(names).allTopicNames().get(10, TimeUnit.SECONDS).entrySet().stream()
+                        .collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().topicId().toString()));
+                var runtime = new ShadowRuntime(settings, plan, topics, topology, metrics, cutTopics.all(), ids);
+                try {
+                    runtime.start();
+                    await().atMost(Duration.ofSeconds(35)).until(() -> runtime.health().getStatus()
+                            .equals(org.springframework.boot.actuate.health.Status.UP));
+                    writer.send(new ProducerRecord<>(TICKS, 0, NOW.toEpochMilli(), SPOT.toString(), chainTick(SPOT, 101, "100", null))).get();
+                    writer.send(new ProducerRecord<>(TICKS, 0, NOW.toEpochMilli(), CALL.toString(), chainTick(CALL, 201, "5", 20L))).get();
+                    writer.send(new ProducerRecord<>(TICKS, 0, NOW.toEpochMilli(), PUT.toString(), chainTick(PUT, 202, "5", 10L))).get();
+                    var progress = new TopicPartition(topics.progress(), 0);
+                    reader.assign(List.of(progress));
+                    reader.seekToBeginning(List.of(progress));
+                    var processed = new java.util.HashSet<UUID>();
+                    await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
+                        for (var record : reader.poll(Duration.ofMillis(150))) {
+                            var step = JSON.readValue(record.value(), ShadowTopology.Progress.class);
+                            if (step.stage().equals("shard") && step.route().contains(EXPIRY.toString())) {
+                                processed.add(step.observationId());
+                            }
+                        }
+                        assertThat(processed).hasSize(3);
+                    });
+                    var cut = new ChainCut(plan.epoch(), SPOT, "NSE", "TEST", expiry, NOW, NOW, NOW.plusSeconds(10),
+                            "test", new ChainCut.Carry(0, 0, "fixture-rates", "fixture-yield", START,
+                            NOW.plusSeconds(60), START));
+                    writer.send(new ProducerRecord<>(cutTopics.requests(), 0, NOW.toEpochMilli(),
+                            cut.scope(), JSON.writeValueAsBytes(cut))).get();
+                    var destination = new TopicPartition(cutTopics.observations(), 0);
+                    reader.assign(List.of(destination));
+                    reader.seekToBeginning(List.of(destination));
+                    var received = new java.util.ArrayList<ChainCutAnalytics.Envelope>();
+                    await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
+                        for (var record : reader.poll(Duration.ofMillis(150))) {
+                            received.add(JSON.readValue(record.value(), ChainCutAnalytics.Envelope.class));
+                        }
+                        assertThat(received).hasSize(1);
+                    });
+                    assertThat(received.getFirst().payload().observedOiPcr()).isEqualTo("0.5");
+                    assertThat(received.getFirst().payload().coverage().eligible()).isEqualTo(2);
+                    assertThat(received.getFirst().eligibleForPointInTime()).isFalse();
+                } finally {
+                    runtime.stop();
+                }
+            }
+        } finally {
+            metrics.close();
+            broker.destroy();
+        }
+    }
+
+    @Test
     void committedIngressRebalancesAndRestoresOnAnEmptyStateDirectory() throws Exception {
         String namespace = "s2-shadow-it-" + UUID.randomUUID().toString().substring(0, 8);
         var plan = routing(2);

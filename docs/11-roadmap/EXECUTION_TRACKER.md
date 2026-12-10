@@ -1,5 +1,38 @@
 # Execution tracker
 
+## Batch 4 coordinated shadow milestone
+
+Baseline `fb947d353f87077d88e431835817810ad1b364eb` and frozen MBDC `b71d687e99ec9f610468795cbdced3d20a46358e`. Default baseline Maven verify discovered 165 tests, passed 151 and skipped 14. The original PDF was unavailable. Formula traceability uses the verified reconstruction. Batch 4 is **PARTIALLY IMPLEMENTED**. Batch 5 and production authority cutover have not started.
+
+Final Maven verification with the isolated Kafka, load and V7 PostgreSQL opt-ins discovered 172 tests, passed 161 and skipped 11, with zero failures or errors. The new Kafka test read a committed version 2 chain from actual shard and worker topics. V7 migration and persistence were tested separately on PostgreSQL 16. The combined run used UTC for JDBC driver compatibility with the disposable database. The [performance record](../architecture/PERFORMANCE_ARCHITECTURE.md#batch-4-milestone-measurement) separates legacy-path fixture rates from new-path gates.
+
+| Workstream | Implementation | Open acceptance |
+| --- | --- | --- |
+| B4-A | IR-08 through IR-14 dispositions below | Retained source and changelog proof, automated reference refresh |
+| B4-B | `ShadowTopology.CutCapture` and `ChainCutCoordinator.worker` produce a manifest-cohort shadow cut with shard positions, selected market/knowledge cuts and missing membership | Causal source-prefix and context propagation barriers, idle-partition and abort proof, full-chain completeness |
+| B4-C | Operator-supplied refresh fan-out and private Kafka work stage. EOS input/work/output and bounded task pools protect this path | Automatic dependency scheduling, mandatory correction invalidation, worker outage and backpressure validation |
+| B4-D | Observed futures basis, relative basis, log carry, carry-based theoretical coordinate and calendar spread plus existing `ParityForwardCalculator` | Basis changes across comparable cuts, observed forward valuation when appropriate, live evidence |
+| B4-E | Configured membership, per-constituent observation and IV/Greeks, observed OI PCR, spot ATM, same-session OI and volume changes with reset status, local surface | Complete chain statistics, comparable volume PCR, max pain and maturity-wide chain coordination |
+| B4-F | Observed depth, spread, tick spread, midpoint, microprice, top and visible-depth imbalance using existing liquidity formulas | Richer liquidity history; exact exchange order events are unavailable |
+| B4-G | M15/M16 selected-order and exact attribution from previously eligible common spot-ATM contracts with both original endpoints | Correction-driven recomputation and broader configured attribution |
+| B4-H | Bounded exact ATM scenarios and unsigned OI times raw Greeks using explicit effective provider unit evidence | Runtime multiplier evidence for live cohorts and full-coverage exposure |
+| B4-I | Private schema 2 grouped `CHAIN_ANALYTICS` envelope and executable serialization fixture | Public topic promotion, separate remaining output families and replay/supersession |
+| B4-J | EOS Kafka publication, additive V7 immutable and latest PostgreSQL shadow tables, separate read-committed projection | Shared broker and deployed database recovery tests, consumer integration |
+| B4-K | Existing and new synthetic topology, numerical oracle and isolated integration tests | Full source barrier and real correction pipeline |
+| B4-L | Canonical docs and controlled benchmark evidence | New-path sustainable >1k/s workload, stage attribution and latency acceptance |
+
+| Finding | Disposition |
+| --- | --- |
+| IR-08 | Confirmed and fixed at the reusable IV history interface. Samples preserve source quote and valuation identities and both market times. Cohort statistics use one earliest eligible valuation per source quote. |
+| IR-09 | Confirmed and fixed. `PointInTimeVolatility.Result.coverage` reports estimator-specific counts, actual interval, annualization and Yang–Zhang prior close. |
+| IR-10 | Confirmed and partly fixed. `LogReturnCalculator` supports verified session predecessors through `RealizedVolatilityService.computeForWindow`. Callers without calendar evidence see missing daily returns instead of a guessed predecessor. Automatic schedule supply remains open. |
+| IR-11 | Confirmed and fixed at the quality boundary. The legacy sufficient-observations field still describes bar count. Adjacent-return sample flags report return sufficiency separately. |
+| IR-12 | Confirmed and fixed at the shadow envelope boundary. A valid local ATM is independent of complete chain coverage. |
+| IR-13 | Confirmed and fixed for aligned market valuations. `solveMarket` requires a valid observed tick, applies the configurable inverse half-tick radius and carries the version, radius and tick evidence. Exact numerical invocation retains its own semantics. |
+| IR-14 | Confirmed and partly fixed. The cut profile requires data topic ID pins. Optional pins on expected changelogs are compared during resume, alongside retained-offset checks. Complete changelog history, hard termination and shared-broker failure proof remain open. |
+
+[Shadow producer and consumer contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#batch-4-private-chain-shadow-envelope) · [Configuration](../09-operations/CONFIGURATION_REFERENCE.md#batch-4-shadow-chain-operations)
+
 ## Prompt 7.2 product rename
 
 The owner approved renaming Market Analytics Service to Quantitative Financial Analytics Engine (QFAE), Service 2. The rename covers root documentation, architecture diagrams, the mathematical specification introduction, AI onboarding, the operations compatibility inventory and the Maven description. Find the exact publication revision in the [tracker history](https://github.com/vishal-gite/market-analytics-service/commits/main/?path=docs%2F11-roadmap%2FEXECUTION_TRACKER.md).

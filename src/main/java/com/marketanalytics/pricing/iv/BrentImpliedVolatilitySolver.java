@@ -17,7 +17,8 @@ public class BrentImpliedVolatilitySolver {
 
     private static final double VOL_TOLERANCE = 1e-12;
     private static final double NUMERICAL_VOL_RADIUS = 1e-7;
-    private static final double MARKET_VOL_RADIUS = .05;
+    public static final String MARKET_POLICY_VERSION = "half-tick-inverse-v1";
+    private final double marketVolRadius;
     private final int maxIterations;
     private final double priceTolerance;
     private final double volMin;
@@ -28,16 +29,29 @@ public class BrentImpliedVolatilitySolver {
             @Value("${analytics.pricing.iv-solver.max-iterations:100}") int maxIterations,
             @Value("${analytics.pricing.iv-solver.price-tolerance:0.000001}") double priceTolerance,
             @Value("${analytics.pricing.iv-solver.volatility-min:0.0001}") double volMin,
-            @Value("${analytics.pricing.iv-solver.volatility-max:5.0}") double volMax
+            @Value("${analytics.pricing.iv-solver.volatility-max:5.0}") double volMax,
+            @Value("${analytics.pricing.iv-solver.market-volatility-radius:0.05}") double marketVolRadius
     ) {
         if (maxIterations < 1 || !Double.isFinite(priceTolerance) || priceTolerance <= 0
-                || !Double.isFinite(volMin) || !Double.isFinite(volMax) || volMin < 0 || volMax <= volMin) {
+                || !Double.isFinite(volMin) || !Double.isFinite(volMax) || volMin < 0 || volMax <= volMin
+                || !Double.isFinite(marketVolRadius) || marketVolRadius <= 0) {
             throw new IllegalArgumentException("Invalid IV solver configuration");
         }
         this.maxIterations = maxIterations;
         this.priceTolerance = priceTolerance;
         this.volMin = volMin;
         this.volMax = volMax;
+        this.marketVolRadius = marketVolRadius;
+    }
+
+    public BrentImpliedVolatilitySolver(int maxIterations, double priceTolerance, double volMin, double volMax) {
+        this(maxIterations, priceTolerance, volMin, volMax, .05);
+    }
+
+    public ImpliedVolatilityResult solveMarket(BlackScholesFormula.Input input, double target, Double tickSize) {
+        var solved = tickSize == null || tickSize <= 0 ? failure(UNAVAILABLE) : solve(input, target, tickSize);
+        return solved.withMarketPolicy(new ImpliedVolatilityResult.MarketPolicy(MARKET_POLICY_VERSION,
+                marketVolRadius, tickSize != null && Double.isFinite(tickSize) && tickSize > 0 ? tickSize : null));
     }
 
     public BrentImpliedVolatilitySolver(BlackScholesMertonModel bsmModel, Black76Model black76Model,
@@ -94,7 +108,7 @@ public class BrentImpliedVolatilitySolver {
         }
         if (targetPrice == model.upper()) return failure(UPPER_LIMIT);
         if (targetPrice == model.lower()) {
-            if (tickSize > 0 && !covers(model, 0, MARKET_VOL_RADIUS, targetPrice, .5 * tickSize)) {
+            if (tickSize > 0 && !covers(model, 0, marketVolRadius, targetPrice, .5 * tickSize)) {
                 return result(null, UNIDENTIFIABLE, 0, 0, targetPrice);
             }
             return result(0.0, ZERO_VOL_LIMIT, 0, 0, targetPrice);
@@ -187,7 +201,7 @@ public class BrentImpliedVolatilitySolver {
         double quoteWidth = (.5 * tickSize) / vega;
         boolean identified = vega > 0 && Double.isFinite(vega) && numericalWidth <= NUMERICAL_VOL_RADIUS
                 && covers(model, vol, NUMERICAL_VOL_RADIUS, target, Math.ulp(target))
-                && (tickSize == 0 || covers(model, vol, MARKET_VOL_RADIUS, target, .5 * tickSize));
+                && (tickSize == 0 || covers(model, vol, marketVolRadius, target, .5 * tickSize));
         return new ImpliedVolatilityResult(identified ? vol : null,
                 identified ? CONVERGED : UNIDENTIFIABLE, iterations, residual, target, target + residual,
                 volMin, volMax, Double.isFinite(vega) ? vega : null,

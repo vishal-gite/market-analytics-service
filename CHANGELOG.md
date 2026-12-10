@@ -1,5 +1,11 @@
 # Changelog
 
+## Batch 4 coordinated shadow milestone
+
+- Add bounded cut capture and calculation tasks with schema 2 shadow results and optional PostgreSQL projections.
+- Retain estimator coverage, market IV uncertainty, observed-volume reset status and provenance. Add exact and selected Taylor attribution, bounded scenarios and attestation-gated gross exposure.
+- Require data topic identity pins for the opt-in chain topology. Continue reporting partial output while source-wide completeness remains unavailable.
+
 ## Prompt 7.2 product identity
 
 - Adopt Quantitative Financial Analytics Engine (QFAE) as the official Service 2 identity and retain existing technical identifiers.

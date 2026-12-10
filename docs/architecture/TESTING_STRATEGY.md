@@ -1,5 +1,11 @@
 # Testing and operational acceptance
 
+## Batch 4 shadow verification
+
+`ShadowFoundationTest` uses frozen-source-shaped synthetic records and runs the topology through journal, routing, shard capture, private work and the version-2 output fixture. It asserts that a locally usable result remains partial without source-prefix evidence. The opt-in `ShadowKafkaRuntimeTest` exercises actual read-committed Kafka delivery. `ShadowChainProjectionPostgresTest` applies V7 to a disposable loopback `qfae_chain_test` PostgreSQL database and checks duplicate, conflict and stale write handling. Run it with `-Ds2.chain.projection-test=true -Ds2.chain.jdbc-url=jdbc:postgresql://127.0.0.1:<port>/qfae_chain_test`. Never target an existing database with that test.
+
+`PremiumAttributionTest` checks independent Decimal results in both pricing coordinates. The IV, realized-return and surface tests cover sample identity, strict tick policy and session predecessors. Run the Python oracles in `verification/` to reproduce the established baseline. Prefix-abort proof for complete cuts, automatic correction invalidation, projection consumer recovery across process kills and Service 3 deployment verification are separate gates.
+
 The adversarial review checks the shared numerical contract with `EuropeanKernelTest`, the two existing Decimal oracles and the aligned-quote integration test. The latter drives a synthetic canonical quote through actual midpoint inversion, surface admission and IV history. The surface fixture also verifies observed versus interpolated origin at exact coordinates. The flow begins at a caller-owned resolved history. The independent Kafka tests cover the upstream durability, rebalance and restoration boundary.
 
 The review's final combined verification discovered 165 tests, passed all 157 executed tests, and skipped the eight existing isolated PostgreSQL and live MBDC tests. The three isolated Kafka tests ran. The load fixture verified `RETAINED_INPUT_GAP` for both a retained-start gap and lost group positions with prior epoch output. The two-instance fixture verified committed visibility and reassignment restoration. Hard process kill, direct fencing injection and interruption of the shared broker remain unverified.

@@ -1,5 +1,22 @@
 # Service 2 low-level design
 
+## Batch 4 shadow worker boundary
+
+```mermaid
+flowchart LR
+  S["Transactional shard history"] --> C["CutCapture"]
+  R["Authorized cut command"] --> C
+  C --> W["Private Kafka cut work by scope"]
+  W --> K["ChainCutCoordinator worker"]
+  K --> N["ChainCutAnalytics and existing kernels"]
+  N --> V["Private v2 chain output"]
+  V --> P["V7 immutable and latest SQL projections"]
+```
+
+`ReferenceSnapshot.cohort` selects an effective configured universe. `CutCapture` reads at most 32 option histories per participating shard and records the retained shard-topic position. That position does not prove original-source completeness. `ChainCutCoordinator.worker` uses durable pending, completion and prior valuation stores. It closes on observed shard contributions or timeout and flags incompatible duplicate captures. Capture and worker each commit offsets with that stage's records and state in Kafka Streams EOS v2. The private cut work stage isolates numerical calculation from quote admission.
+
+`ChainCutAnalytics.calculate` reuses aligned valuation, parity, IV, surface and microstructure. Bounded ATM scenarios and comparable prior/current ATM endpoints use `PremiumAttribution`. Cut capture is bounded by local contract count times retained quote history. Cohort reduction scans selected legs, followed by O(n log n) surface construction and ordering. Shadow tasks retain one small prior ATM valuation per manifest scope. Upstream causal barriers, automatic dependency scheduling and versioned correction invalidation remain incomplete.
+
 This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
 
 ## Batch 3 point-in-time calculations

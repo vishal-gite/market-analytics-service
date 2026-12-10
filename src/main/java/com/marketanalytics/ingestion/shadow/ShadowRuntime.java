@@ -32,6 +32,8 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
     private final ShadowTopology.Topics topics;
     private final Topology topology;
     private final MeterRegistry metrics;
+    private final java.util.List<String> additionalTopics;
+    private final Map<String, String> topicIds;
     private volatile KafkaStreams streams;
     private KafkaStreamsMetrics kafkaMetrics;
     private volatile String startupFailure;
@@ -40,11 +42,19 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
 
     ShadowRuntime(ShadowConfiguration.Settings settings, RoutingPlan plan, ShadowTopology.Topics topics,
                   Topology topology, MeterRegistry metrics) {
+        this(settings, plan, topics, topology, metrics, java.util.List.of(), Map.of());
+    }
+
+    ShadowRuntime(ShadowConfiguration.Settings settings, RoutingPlan plan, ShadowTopology.Topics topics,
+                  Topology topology, MeterRegistry metrics, java.util.List<String> additionalTopics,
+                  Map<String, String> topicIds) {
         this.settings = settings;
         this.plan = plan;
         this.topics = topics;
         this.topology = topology;
         this.metrics = metrics;
+        this.additionalTopics = java.util.List.copyOf(additionalTopics);
+        this.topicIds = Map.copyOf(topicIds);
     }
 
     static Properties configuration(ShadowConfiguration.Settings settings, String epoch) {
@@ -128,16 +138,22 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
         try (Admin admin = Admin.create(Map.of("bootstrap.servers", settings.bootstrapServers(),
                 "request.timeout.ms", 5_000, "default.api.timeout.ms", 5_000))) {
             Map<String, Integer> expected = new HashMap<>();
-            topics.all().forEach(topic -> expected.put(topic, plan.partitions()));
+            var owned = new java.util.ArrayList<>(topics.all());
+            owned.addAll(additionalTopics);
+            owned.forEach(topic -> expected.put(topic, plan.partitions()));
             settings.sourceTopics().forEach(topic -> expected.put(topic, null));
             var descriptions = admin.describeTopics(expected.keySet()).allTopicNames().get(6, TimeUnit.SECONDS);
+            if (!additionalTopics.isEmpty() && !topicIds.keySet().containsAll(expected.keySet())) {
+                throw new IllegalStateException("Missing chain-cut topic identity attestation");
+            }
+            checkTopicIds(descriptions);
             for (var entry : descriptions.entrySet()) {
                 Integer partitions = expected.get(entry.getKey());
                 if (partitions != null && entry.getValue().partitions().size() != partitions) {
                     throw new IllegalStateException("Shadow topic partition count mismatch");
                 }
             }
-            var resources = topics.all().stream().map(topic -> new ConfigResource(ConfigResource.Type.TOPIC, topic)).toList();
+            var resources = owned.stream().map(topic -> new ConfigResource(ConfigResource.Type.TOPIC, topic)).toList();
             DescribeConfigsResult result = admin.describeConfigs(resources);
             long total = 0;
             for (var entry : result.all().get(6, TimeUnit.SECONDS).entrySet()) {
@@ -176,12 +192,14 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
                 var offset = committed.get(partition);
                 if (offset != null && offset.offset() > end.getValue().offset()) throw new RetainedInputGap();
                 if (!committed.isEmpty() && offset == null && end.getValue().offset() > 0
-                        && !partition.topic().equals(topics.progress()) && !partition.topic().equals(topics.rejected())) {
+                        && !partition.topic().equals(topics.progress()) && !partition.topic().equals(topics.rejected())
+                        && (additionalTopics.isEmpty() || !partition.topic().equals(additionalTopics.getLast()))) {
                     throw new RetainedInputGap();
                 }
             }
             if (committed.isEmpty()) {
-                if (ends.entrySet().stream().anyMatch(end -> topics.all().contains(end.getKey().topic())
+                if (ends.entrySet().stream().anyMatch(end -> owned.contains(end.getKey().topic())
+                        && (additionalTopics.isEmpty() || !end.getKey().topic().equals(additionalTopics.getFirst()))
                         && end.getValue().offset() != 0)) {
                     throw new RetainedInputGap();
                 }
@@ -191,10 +209,20 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
                         .filter(org.apache.kafka.streams.TopologyDescription.Processor.class::isInstance)
                         .map(org.apache.kafka.streams.TopologyDescription.Processor.class::cast)
                         .flatMap(p -> p.stores().stream()).map(store -> group + "-" + store + "-changelog").distinct().toList();
-                admin.describeTopics(changelogs).allTopicNames().get(6, TimeUnit.SECONDS);
+                checkTopicIds(admin.describeTopics(changelogs).allTopicNames().get(6, TimeUnit.SECONDS));
             }
             return committed.isEmpty();
         }
+    }
+
+    private void checkTopicIds(Map<String, org.apache.kafka.clients.admin.TopicDescription> descriptions) {
+        descriptions.forEach((topic, description) -> {
+            String expected = topicIds.get(topic);
+            if (expected != null && (description.topicId().equals(org.apache.kafka.common.Uuid.ZERO_UUID)
+                    || !expected.equals(description.topicId().toString()))) {
+                throw new IllegalStateException("Kafka topic identity differs from deployment attestation");
+            }
+        });
     }
 
     @Override

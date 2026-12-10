@@ -1,5 +1,36 @@
 # Data and event contracts
 
+## Batch 4 private chain shadow envelope
+
+This is an opt-in schema 2 `CHAIN_ANALYTICS` candidate. The private `<namespace>.v1.<epoch>.v2-chain` topic is keyed by canonical underlying, exchange, segment and exact ISO expiry instant. The work topic uses the same scope key so consecutive cuts for a scope share a task. `authority=SHADOW` and `eligibleForPointInTime=false` apply to every current result. Legacy authority is separate. The supported consumer fixture deserializes the actual emitted envelope.
+
+`cutoffAt` is the requested market cut, `knowledgeCut` is the availability horizon for selection, and `inputKnownAt` is the maximum known time of the selected dependencies and supplied evidence. `calculatedAt` is a processing clock. `durablyAvailableAt` is null because the producer supplies no post-commit availability proof. Original observation identity, clock and source topic/partition/offset appear in each leg, context and applicable baseline. Scope, cut times, evidence, formula/configuration and input/result determinants distinguish analytical revisions. The event ID is stable for an identical result in the same epoch. Kafka retries and the SQL projection use the event ID.
+
+The grouped payload contains contract strike, premiums, spread, midpoint and microprice in INR per underlying unit, decimal IV, unscaled spot-coordinate Greeks, and source-specific inversion status. Vega per point in the gross view scales raw Vega by 0.01. Numeric quantities carried as strings on the leg preserve exact raw i64 values. Published OI is unsigned. Lot conversion requires explicit effective unit evidence, and gross exposure is grouped by option side. A decreasing session cumulative volume suppresses the delta with `RESET_OR_REVISED`. Local surface ATM can be available when `surfaceCompleteness=PARTIAL`. A synthetic run with one call OI of 20 and one put OI of 10 emits observed PCR `"0.5"`, and can still report `SOURCE_PREFIX_UNATTESTED`.
+
+Synthetic excerpt from the contract fixture, with only the coverage fields shown:
+
+```json
+{
+  "schemaVersion": 2,
+  "eventType": "CHAIN_ANALYTICS",
+  "authority": "SHADOW",
+  "completeness": "PARTIAL",
+  "eligibleForPointInTime": false,
+  "reasons": ["SOURCE_PREFIX_UNATTESTED"],
+  "payload": {
+    "coverage": {"expected": 2, "observed": 2, "eligible": 2, "missingShards": 0,
+      "sourcePrefixVerified": false, "cohortScope": "CONFIGURED_MANIFEST"},
+    "observedOiPcr": "0.5",
+    "surfaceCompleteness": "PARTIAL"
+  }
+}
+```
+
+Reusable exact scenario values and attribution model changes are computed per unit in this grouped shadow view. Attribution uses selected second-order terms and labels market calibration at both endpoints. The current path publishes no separate exposure, scenario, attribution or instrument event and sets no supersession lineage. It has no Service 3 runtime consumer.
+
+Capture consumption and private Kafka publication are transactional within Kafka Streams EOS v2. A separate optional read-committed listener writes the immutable event and strictly newer latest projection in one JDBC transaction before listener offset acknowledgement. Replays with the same ID and immutable payload are idempotent, and payload conflicts stop that projection. Rebuild is limited to retained output. V7 and the Kafka transactions establish no cross-system atomicity.
+
 Caller-owned valuation results retain their original knowledge cut. IV history and surface observations carry that cut as availability evidence. Surface composition requires the exact same declared cut, expiry, model, and source within a slice, plus compatible venue and carry reference families across expiries. Parity uses matched venue, segment, expiry and cuts. Observed futures valuation requires an effective expiry instant equal to the option maturity. These checks operate on internal calculation results.
 
 The public legacy volatility snapshot remains a live serving projection. Its regime percentiles reflect bounded in-process arrivals. Its front ATM minus recent RV field remains descriptive across different horizons. Use the point-in-time cohort and matched-horizon APIs for reproducible comparisons.

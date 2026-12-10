@@ -62,6 +62,17 @@ class EuropeanKernelTest {
     }
 
     @Test
+    void marketPolicyRequiresATickAndKeepsItSeparateFromExactInversion() {
+        var input = new Input(BLACK_76, true, 1, 1, 1, 0, 0);
+        var tighter = new BrentImpliedVolatilitySolver(100, 1e-9, 0, 5, .001);
+        double premium = .9544997361036415856;
+        assertEquals(UNAVAILABLE, tighter.solveMarket(input, premium, null).status());
+        assertEquals(UNIDENTIFIABLE, tighter.solveMarket(input, premium, .001).status());
+        assertEquals(.001, tighter.solveMarket(input, premium, .001).marketPolicy().volatilityRadius());
+        assertEquals(4, tighter.solve(input, premium).impliedVolatility(), 1e-8);
+    }
+
+    @Test
     void adjacentCoordinatesAndTinyTotalVolatilityRetainExtrinsicValue() {
         for (var mode : values()) {
             var input = new Input(mode, true, 100, Math.nextUp(100.0), 1, 0, 0);

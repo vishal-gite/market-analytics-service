@@ -126,7 +126,7 @@ public final class AlignedOptionValuation {
         premiums(a, quote, valuationTime, policy).forEach((source, price) -> calibrations.put(source,
                 byPrice.computeIfAbsent(price.stripTrailingZeros(), ignored -> {
                     var tick = a.instrument().tickSize();
-                    var solved = solver.solve(input, price.doubleValue(), tick == null ? 0 : tick.doubleValue());
+                    var solved = solver.solveMarket(input, price.doubleValue(), tick == null ? null : tick.doubleValue());
                     return new Calibration(price, solved, solved.isSuccess()
                             ? prepared.evaluate(solved.impliedVolatility()) : null);
                 })));

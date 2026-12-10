@@ -1,5 +1,15 @@
 # Existing configuration and verification
 
+## Batch 4 shadow chain operations
+
+Enable `analytics.shadow.chain-cuts-enabled` alongside the existing shadow switch only in an authorized shadow epoch. Pre-create the epoch-scoped `cut-requests`, `cut-work` and `v2-chain` topics with the routing partition count and finite delete retention. Use a fresh epoch for the changed topology. The existing topic budget includes these topics. Pin all data topic IDs in the deployment manifest's `topicIds` map, and retain changelog IDs for audited resume where available.
+
+An authorized control producer sends a `ChainCut` record keyed by `underlying/exchange/segment/expiry`. Include the exact expiry, market and knowledge cuts, deadline, epoch, reference generation and effective carry evidence. Optional quantities require effective provider/specification unit attestation. Optional scenarios are bounded at eight. Only the private dispatcher writes the per-shard commands. Cuts span at most 60 seconds from market cut to deadline. The worker keeps up to 16 pending cuts per task.
+
+Set `analytics.shadow.chain-projection-enabled` and `analytics.shadow.chain-projection-topic` to project a private output topic into migrated V7 tables. Check capture rejection, capacity, expiry, task lag and projection lag. A projection error stops its container and retains the offset for recovery. A connected worker emits partial shadow results while original-source completeness remains unverified.
+
+`analytics.pricing.iv-solver.market-volatility-radius` defaults to 0.05 absolute volatility. The aligned market solver requires attested tick size. Exact numerical invocation controls root accuracy separately.
+
 ## Service identity and compatibility
 
 Quantitative Financial Analytics Engine (QFAE) is Service 2. The repository, Maven coordinates and project name, JAR and image names, Java packages, Spring application name and Compose identifiers retain their existing values. Kafka groups, Streams application IDs, transactional and topic IDs, keys, event and schema IDs, stores, changelogs, epochs and state directories keep their identities to preserve positions and recovery. Database objects, Flyway versions, Redis keys, REST paths and health responses, model-version and publisher tags, configuration keys, environment variables, metrics, tracing, discovery and authentication contracts retain their values. The Maven description is display metadata.

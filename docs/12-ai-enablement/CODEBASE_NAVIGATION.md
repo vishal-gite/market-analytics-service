@@ -1,5 +1,7 @@
 # Codebase navigation
 
+For the Batch 4 shadow lane, follow `ShadowTopology.CutCapture`, `ChainCutCoordinator.worker`, `ChainCutAnalytics.calculate` and `ShadowChainProjection.materialize`. Their [architecture](../architecture/LOW_LEVEL_DESIGN.md#batch-4-shadow-worker-boundary) identifies connected behavior and open source-completeness gates.
+
 This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
 
 Batch 3 starts with `PointInTimeVolatility.calculate`, `PointInTimeIvHistory` and `PointInTimeSurface`. Read the [current calculation boundary](../architecture/LOW_LEVEL_DESIGN.md#batch-3-point-in-time-calculations) and [review ledger](../11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3) before adding a live or historical caller.

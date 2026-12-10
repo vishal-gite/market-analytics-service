@@ -120,7 +120,7 @@ class AlignedOptionValuationTest {
         var id = option ? OPTION : SPOT;
         var instrument = new Binding(id, SPOT, "fixture", option ? 2 : 1, "NSE", "fixture", "fixture",
                 option ? Product.OPTION : Product.SPOT, option ? LocalDate.parse("2026-12-17") : null,
-                option ? BigDecimal.valueOf(26000) : null, option ? Side.CE : null, null, null, "spec");
+                option ? BigDecimal.valueOf(26000) : null, option ? Side.CE : null, new BigDecimal("0.05"), null, "spec");
         var source = new Source("fixture", 0, option ? 2 : 1, id.toString(), id, "QUOTE", 1,
                 option ? 2 : 1, null, null, null);
         var clocks = new Clocks(market, market, null, null, market, market, market, market, market, market,

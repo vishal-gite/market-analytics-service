@@ -78,6 +78,12 @@ public class LogReturnCalculator {
     ) {}
 
     public SanitizedReturnSeries buildSanitizedSeries(List<OhlcBarObservation> rawBars, String expectedTimeframeCode) {
+        return buildSanitizedSeries(rawBars, expectedTimeframeCode, java.util.Map.of());
+    }
+
+    /** The supplied predecessor dates must come from a verified, gap-aware trading calendar. */
+    public SanitizedReturnSeries buildSanitizedSeries(List<OhlcBarObservation> rawBars, String expectedTimeframeCode,
+                                                       java.util.Map<LocalDate, LocalDate> sessionPredecessors) {
         if (rawBars == null || rawBars.isEmpty()) {
             return new SanitizedReturnSeries(List.of(), List.of(), 0, null);
         }
@@ -131,10 +137,12 @@ public class LogReturnCalculator {
             boolean newSessionDay = !curr.tradingDateIst().equals(prev.tradingDateIst());
 
             if (newSessionDay) {
-                double overnightJump = logRatio(open, prevClose);
+                boolean daily = isDaily(expectedTimeframeCode);
+                boolean adjacent = prev.tradingDateIst().equals(sessionPredecessors.get(curr.tradingDateIst()));
+                Double overnightJump = !daily || adjacent ? logRatio(open, prevClose) : null;
                 latestOvernightReturn = overnightJump;
-                // On session open boundary, intraday return is ln(Close_1 / Open_1), while overnight jump is retained separately
-                returnObs.add(new BarReturnObservation(curr, Double.NaN, openToClose, overnightJump, true));
+                double closeToClose = daily && adjacent ? logRatio(close, prevClose) : Double.NaN;
+                returnObs.add(new BarReturnObservation(curr, closeToClose, openToClose, overnightJump, true));
             } else {
                 double closeToClose = prev.bucketEndTime().equals(curr.bucketStartTime())
                         ? logRatio(close, prevClose) : Double.NaN;
@@ -148,6 +156,13 @@ public class LogReturnCalculator {
                 excluded,
                 latestOvernightReturn
         );
+    }
+
+    static boolean isDaily(String timeframe) {
+        return timeframe != null && switch (timeframe.toLowerCase(java.util.Locale.ROOT)) {
+            case "1d", "d", "1day", "day", "daily" -> true;
+            default -> false;
+        };
     }
 
     public double computeSimpleLogReturn(BigDecimal currentPrice, BigDecimal priorPrice) {

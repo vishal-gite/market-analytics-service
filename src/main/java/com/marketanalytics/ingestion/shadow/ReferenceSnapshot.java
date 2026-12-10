@@ -26,6 +26,7 @@ public final class ReferenceSnapshot {
     private final Map<UUID, List<Entry>> ids;
     private final Map<ProviderToken, List<Entry>> tokens;
     private final Map<String, List<Session>> sessions;
+    private final Map<UUID, List<Entry>> byUnderlying;
 
     public ReferenceSnapshot(Manifest manifest) {
         generation = Objects.requireNonNull(manifest.generation());
@@ -36,6 +37,7 @@ public final class ReferenceSnapshot {
         ids = index(manifest.entries(), entry -> entry.binding().canonicalId());
         tokens = index(manifest.entries(), entry -> new ProviderToken(entry.binding().provider(), entry.binding().providerToken()));
         sessions = index(manifest.sessions(), session -> session.exchange() + "/" + session.segment());
+        byUnderlying = index(manifest.entries(), entry -> entry.binding().underlyingId());
         Set<UUID> underlyings = new HashSet<>();
         for (Entry entry : manifest.entries()) {
             Binding b = entry.binding();
@@ -69,6 +71,19 @@ public final class ReferenceSnapshot {
 
     public String generation() {
         return generation;
+    }
+
+    List<Binding> cohort(ChainCut cut, Product product) {
+        return byUnderlying.getOrDefault(cut.underlying(), List.of()).stream()
+                .filter(e -> e.binding().product() == product)
+                .filter(e -> product == Product.SPOT || e.binding().exchange().equals(cut.exchange()))
+                .filter(e -> product != Product.OPTION || e.binding().segment().equals(cut.segment())
+                        && cut.expiry().equals(e.expiresAt()))
+                .filter(e -> e.expiresAt() == null || cut.marketCut().isBefore(e.expiresAt()))
+                .filter(e -> effective(e, cut.marketCut(), cut.knowledgeCut()))
+                .map(Entry::binding)
+                .sorted(java.util.Comparator.comparing(Binding::canonicalId))
+                .toList();
     }
 
     Resolution resolve(UUID canonical, String provider, long token, Instant at, Instant knownAt) {
@@ -117,6 +132,12 @@ public final class ReferenceSnapshot {
     boolean closesSession(Binding binding, Instant start, Instant end, Instant knownAt) {
         return sessions.getOrDefault(binding.exchange() + "/" + binding.segment(), List.of()).stream()
                 .anyMatch(session -> !start.isBefore(session.from()) && end.equals(session.to())
+                        && !session.knownAt().isAfter(knownAt));
+    }
+
+    boolean sameSession(Binding binding, Instant then, Instant now, Instant knownAt) {
+        return sessions.getOrDefault(binding.exchange() + "/" + binding.segment(), List.of()).stream()
+                .anyMatch(session -> !then.isBefore(session.from()) && now.isBefore(session.to())
                         && !session.knownAt().isAfter(knownAt));
     }
 

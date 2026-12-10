@@ -1,5 +1,7 @@
 # Current Service 2 architecture
 
+An opt-in Batch 4 shadow lane connects explicit cut commands to shard capture, bounded worker calculations, private grouped v2 output and optional PostgreSQL projection. The lane reports local eligibility and partial coverage. Upstream completeness and Service 3 production authority remain separate gates. [Current implementation](LOW_LEVEL_DESIGN.md#batch-4-shadow-worker-boundary)
+
 This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
 
 The reviewed point-in-time path retains the caller's selection cut through valuation, surface nodes and IV history. Same-date futures need exact maturity evidence to enter Black-76. Legacy lookback returns require contiguous minute bars. The shadow topic contract retains its existing formats and scope.

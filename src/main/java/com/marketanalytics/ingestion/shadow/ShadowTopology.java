@@ -44,6 +44,13 @@ final class ShadowTopology {
         }
     }
     record Coordinate(String topic, int partition, long offset) {}
+    record CutTopics(String requests, String work, String observations) {
+        static CutTopics from(String namespace, String epoch) {
+            String prefix = namespace + ".v1." + epoch + ".";
+            return new CutTopics(prefix + "cut-requests", prefix + "cut-work", prefix + "v2-chain");
+        }
+        List<String> all() { return List.of(requests, work, observations); }
+    }
     record Progress(int version, String stage, String epoch, Coordinate position, Coordinate upstream,
                     Coordinate source, UUID observationId, String route, Reason disposition) {}
     record Routed(int version, String planFingerprint, CanonicalObservation observation,
@@ -70,10 +77,12 @@ final class ShadowTopology {
     private final Duration dedupRetention;
     private final Map<UUID, List<RoutingPlan.Shard>> contextTargets;
     private final Map<String, RoutingPlan.Shard> shardsByRoute;
+    private final ReferenceSnapshot references;
 
     ShadowTopology(ObjectMapper json, ReferenceSnapshot references, RoutingPlan plan, Topics topics,
                    Clock clock, MeterRegistry metrics, String fingerprint, int history, Duration dedupRetention) {
         this.json = json;
+        this.references = references;
         this.decoder = new MbdcObservationDecoder(json, references);
         this.plan = plan;
         this.topics = topics;
@@ -87,6 +96,31 @@ final class ShadowTopology {
                 .collect(Collectors.groupingBy(RoutingPlan.Shard::underlyingId));
         this.shardsByRoute = plan.placements().keySet().stream()
                 .collect(Collectors.toUnmodifiableMap(plan::route, shard -> shard));
+    }
+
+    Topology buildCuts(CutTopics additions, ChainCutCoordinator coordinator, String... sources) {
+        Topology topology = build(sources);
+        topology.addSource("cut-requests-v1", Serdes.String().deserializer(), Serdes.ByteArray().deserializer(),
+                        additions.requests())
+                .addProcessor("capture-cut-v1", CutCapture::new, "cut-requests-v1")
+                .connectProcessorAndStateStores("capture-cut-v1", TIMELINES, PROGRESS)
+                .addSink("cut-fanout-v1", additions.requests(), Serdes.String().serializer(), Serdes.ByteArray().serializer(),
+                        this::partition, "capture-cut-v1")
+                .addSink("cut-work-v1", additions.work(), Serdes.String().serializer(), Serdes.ByteArray().serializer(),
+                        "capture-cut-v1")
+                .addSource("cut-work-source-v1", Serdes.String().deserializer(), Serdes.ByteArray().deserializer(),
+                        additions.work())
+                .addProcessor("coordinate-cut-v1", () -> coordinator.worker(json, clock, metrics), "cut-work-source-v1")
+                .addStateStore(Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore(ChainCutCoordinator.PENDING),
+                        Serdes.String(), Serdes.ByteArray()), "coordinate-cut-v1")
+                .addStateStore(Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore(ChainCutCoordinator.PRIOR),
+                        Serdes.String(), Serdes.ByteArray()), "coordinate-cut-v1")
+                .addStateStore(Stores.windowStoreBuilder(Stores.persistentWindowStore(ChainCutCoordinator.FINISHED,
+                        Duration.ofMinutes(5), Duration.ofMillis(1), false), Serdes.String(), Serdes.ByteArray()),
+                        "coordinate-cut-v1")
+                .addSink("chain-shadow-v2", additions.observations(), Serdes.String().serializer(),
+                        Serdes.ByteArray().serializer(), "coordinate-cut-v1");
+        return topology;
     }
 
     Topology build(String... sources) {
@@ -378,6 +412,98 @@ final class ShadowTopology {
             }
             candles.put(bucketKey, encode(next), bucket);
             return Reason.ACCEPTED;
+        }
+    }
+
+    private final class CutCapture extends ContextualProcessor<String, byte[], String, byte[]> {
+        @Override
+        public void process(Record<String, byte[]> record) {
+            ChainCut cut;
+            try {
+                if (record.value() == null || record.value().length > 4096) {
+                    rejectCapture();
+                    return;
+                }
+                cut = read(record.value(), ChainCut.class);
+            } catch (IllegalStateException | IllegalArgumentException invalid) {
+                rejectCapture();
+                return;
+            }
+            var shard = shardsByRoute.get(record.key());
+            var now = clock.instant();
+            var partition = context().recordMetadata().orElseThrow().partition();
+            boolean dispatch = cut.scope().equals(record.key());
+            if ((!dispatch && (shard == null || plan.placements().get(shard) != partition
+                    || !cut.underlying().equals(shard.underlyingId()))) || !cut.epoch().equals(plan.epoch())
+                    || !cut.generation().equals(references.generation()) || now.isAfter(cut.deadline())
+                    || now.isBefore(cut.knowledgeCut())) {
+                rejectCapture();
+                return;
+            }
+            var options = references.cohort(cut, Product.OPTION);
+            if (options.isEmpty() || options.size() > 256
+                    || options.stream().map(Binding::canonicalId).distinct().count() != options.size()) {
+                rejectCapture();
+                return;
+            }
+            var byRoute = options.stream().collect(Collectors.groupingBy(binding -> plan.route(plan.optionShard(binding))));
+            if (byRoute.size() > 64 || byRoute.values().stream().anyMatch(values -> values.size() > 32)) {
+                rejectCapture();
+                return;
+            }
+            if (dispatch) {
+                for (String route : byRoute.keySet().stream().sorted().toList()) {
+                    context().forward(new Record<>(route, record.value(), record.timestamp()), "cut-fanout-v1");
+                }
+                return;
+            }
+            var local = byRoute.get(record.key());
+            var spot = references.cohort(cut, Product.SPOT);
+            var futures = references.cohort(cut, Product.FUTURE);
+            if (local == null || spot.size() != 1 || futures.size() > 8
+                    || futures.stream().map(Binding::canonicalId).distinct().count() != futures.size()) {
+                rejectCapture();
+                return;
+            }
+            KeyValueStore<String, byte[]> quotes = context().getStateStore(TIMELINES);
+            KeyValueStore<String, Long> progress = context().getStateStore(PROGRESS);
+            var selected = new java.util.ArrayList<CanonicalObservation>();
+            var baselines = new java.util.ArrayList<CanonicalObservation>();
+            for (Binding binding : local) {
+                var view = ShardQuoteStore.readHistory(quotes, record.key() + "/" + binding.canonicalId(), json);
+                var current = select(cut, binding, view);
+                if (current == null) continue;
+                selected.add(current);
+                var prior = view.select(binding.canonicalId(), current.clocks().marketAt().minusNanos(1),
+                        cut.knowledgeCut(), Duration.ofMinutes(5));
+                if (prior.reason() == Reason.ACCEPTED && binding.equals(prior.observation().instrument())
+                        && references.sameSession(binding, prior.observation().clocks().marketAt(),
+                        current.clocks().marketAt(), cut.knowledgeCut())) {
+                    baselines.add(prior.observation());
+                }
+            }
+            var contextSpot = select(cut, record.key(), spot.getFirst(), quotes);
+            var contextFutures = futures.stream().map(binding -> select(cut, record.key(), binding, quotes))
+                    .filter(java.util.Objects::nonNull).toList();
+            var prefix = progress.get("shard-input");
+            var capture = new ChainCut.Capture(cut, record.key(), byRoute.keySet().stream().sorted().toList(),
+                    options.stream().map(Binding::canonicalId).toList(), selected, contextSpot, contextFutures, baselines,
+                    prefix == null ? 0 : prefix);
+            context().forward(new Record<>(cut.scope(), encode(capture), record.timestamp()), "cut-work-v1");
+        }
+
+        private CanonicalObservation select(ChainCut cut, String route, Binding binding, KeyValueStore<String, byte[]> quotes) {
+            return select(cut, binding, ShardQuoteStore.readHistory(quotes, route + "/" + binding.canonicalId(), json));
+        }
+
+        private CanonicalObservation select(ChainCut cut, Binding binding, ShardHistory view) {
+            var selection = view.select(binding.canonicalId(), cut.marketCut(), cut.knowledgeCut(), Duration.ofSeconds(5));
+            var observation = selection.observation();
+            return selection.reason() == Reason.ACCEPTED && binding.equals(observation.instrument()) ? observation : null;
+        }
+
+        private void rejectCapture() {
+            metrics.counter("analytics.shadow.cut.capture.rejected").increment();
         }
     }
 

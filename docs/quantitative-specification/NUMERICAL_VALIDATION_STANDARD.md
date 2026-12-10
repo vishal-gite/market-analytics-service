@@ -1,5 +1,7 @@
 # Numerical validation standard
 
+Batch 4 tests for M15 and M16 compare BSM and fixed-forward Black-76 exact combined shocks and selected Taylor residuals against independent Decimal and finite-difference values. Run `python verification/batch4_oracle.py`. Both fixture tolerances are 2e-12 INR per unit. The selected second-order approximation omits derivatives outside its defined set. Both market-calibrated endpoints are labelled as such.
+
 The adversarial checks independently evaluate tiny OTM premiums for adjacent binary64 spot and strike coordinates. They also establish a nonlinear IV counterexample using an exact Black-76 premium of `0.9544997361036416` at volatility 4. A half-tick of `0.002665` lies beyond the repriced premium at volatility 4.05 even though the local Vega estimate is below five volatility points. Both new fixture rows are reproduced by `python verification/batch2_oracle.py`.
 
 For the two published BSM fixture rows, the maximum observed absolute premium error was `2.48e-12`. The eight maximum absolute errors in fixture units for Delta, Gamma, Theta, Vega, Rho, Vanna, Volga and Charm were `2.56e-13`, `1.66e-13`, `3.52e-13`, `4.77e-13`, `4.14e-13`, `1.88e-13`, `1.89e-13` and `2.45e-13` against the printed Decimal values. The premium-150 IV error was `2.09e-15`. Across the seeded call/put domain, maximum BSM/Black-76 price disagreement was `7.11e-14` and conditioned IV round-trip error was `2.12e-10`.

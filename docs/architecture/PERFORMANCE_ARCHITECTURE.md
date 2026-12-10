@@ -1,5 +1,9 @@
 # Performance architecture
 
+## Batch 4 milestone measurement
+
+The legacy isolated two-shard fan-out workload submitted 2,000 synthetic ticks at 1,000.4/s. All 4,000 shard dispositions committed at 796.3/s, equivalent to 398.2 completed input ticks/s with fan-out two. Visibility p50/p95/p99/p99.9 was 2.77/3.03/3.11/3.13 seconds. The run used 26.25 process CPU seconds and counted 1,202 dispositions outside the bounded quote history. Backlog developed. The fixture measures ingestion and routing and does not exercise the new cut worker or V7 projection under load. New-path allocation, throughput, queue behavior under load, stage bottlenecks and production capacity remain unmeasured.
+
 ## Adversarial review measurements
 
 The combined opt-in Maven run used Java 21.0.9 HotSpot on Windows and an Intel i7-1355U. It used the existing warmups and workloads described below. Prepared price, combined price and Greeks, and IV had 9.76M, 2.90M, and 620k operations/s respectively. Single-IV group p50/p99 was 204/371 µs over 128 inversions. Thread allocation was 0.02, 248.02 and 344.06 bytes/op respectively. The previous release reported 640k IV/s and 304.06 bytes/op. These single-run figures do not establish a throughput trend.

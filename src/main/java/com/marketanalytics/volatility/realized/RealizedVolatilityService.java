@@ -145,6 +145,11 @@ public class RealizedVolatilityService {
             String timeframeCode,
             int windowPeriods
     ) {
+        return computeForWindow(underlyingSymbol, timeframeCode, windowPeriods, Map.of());
+    }
+
+    public RealizedVolatilityResult computeForWindow(String underlyingSymbol, String timeframeCode, int windowPeriods,
+            Map<java.time.LocalDate, java.time.LocalDate> sessionPredecessors) {
         String normSymbol = InstrumentMasterSnapshotClient.normalizeUnderlyingSymbol(underlyingSymbol);
         String normTf = (timeframeCode == null || timeframeCode.isBlank()) ? "1m" : timeframeCode.trim().toLowerCase();
         SeriesKey key = new SeriesKey(normSymbol, normTf);
@@ -164,7 +169,7 @@ public class RealizedVolatilityService {
             }
         }
 
-        SanitizedReturnSeries sanitized = logReturnCalculator.buildSanitizedSeries(rawSnapshot, normTf);
+        SanitizedReturnSeries sanitized = logReturnCalculator.buildSanitizedSeries(rawSnapshot, normTf, sessionPredecessors);
         List<OhlcBarObservation> validBars = sanitized.validBars();
         List<BarReturnObservation> returnObs = sanitized.returnObservations();
 
@@ -188,10 +193,12 @@ public class RealizedVolatilityService {
         if (c2c.sampleSize() < windowPeriods) {
             flags.add("INSUFFICIENT_ADJACENT_RETURNS:" + c2c.sampleSize() + "/" + windowPeriods);
         }
+        flags.add("ADJACENT_RETURN_SAMPLES:" + c2c.sampleSize());
         Double parkinson = parkinsonCalculator.calculate(trailingBars, periodsPerYear);
         Double garmanKlass = garmanKlassCalculator.calculate(trailingBars, periodsPerYear);
         Double rogersSatchell = rogersSatchellCalculator.calculate(trailingBars, periodsPerYear);
-        Double yangZhang = yangZhangCalculator.calculate(validBars, periodsPerYear);
+        Double yangZhang = LogReturnCalculator.isDaily(normTf) && c2c.sampleSize() == validBars.size() - 1
+                ? yangZhangCalculator.calculate(validBars, periodsPerYear) : null;
 
         Double latestOneBarReturn = !returnObs.isEmpty()
                 ? returnObs.getLast().intradayCloseToCloseReturn()
@@ -276,13 +283,13 @@ public class RealizedVolatilityService {
         if (timeframeCode == null) {
             return (double) tradingDaysPerYear * tradingMinutesPerDay;
         }
+        if (LogReturnCalculator.isDaily(timeframeCode.trim())) return tradingDaysPerYear;
         return switch (timeframeCode.trim().toLowerCase()) {
             case "1m" -> (double) tradingDaysPerYear * tradingMinutesPerDay;
             case "5m" -> (double) tradingDaysPerYear * (tradingMinutesPerDay / 5.0);
             case "15m" -> (double) tradingDaysPerYear * (tradingMinutesPerDay / 15.0);
             case "30m" -> (double) tradingDaysPerYear * (tradingMinutesPerDay / 30.0);
             case "60m", "1h" -> (double) tradingDaysPerYear * (tradingMinutesPerDay / 60.0);
-            case "1d", "d" -> (double) tradingDaysPerYear;
             default -> (double) tradingDaysPerYear * tradingMinutesPerDay;
         };
     }

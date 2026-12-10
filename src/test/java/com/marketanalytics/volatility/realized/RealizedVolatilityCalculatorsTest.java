@@ -64,6 +64,22 @@ class RealizedVolatilityCalculatorsTest {
         assertEquals(Math.log(1.04), service.computeHorizonLogReturn("NIFTY", 2).orElseThrow(), 1e-16);
     }
 
+    @Test
+    void dailyCloseReturnsRequireVerifiedSessionPredecessors() {
+        var friday = LocalDate.of(2026, 1, 9);
+        var monday = friday.plusDays(3);
+        var wednesday = monday.plusDays(2);
+        var rows = List.of(bar("1d", friday, "100", "101", "100", "100"),
+                bar("1d", monday, "102", "105", "101", "104"),
+                bar("1d", wednesday, "100", "103", "99", "102"));
+        var calendar = java.util.Map.of(monday, friday, wednesday, monday.plusDays(1));
+        var result = new LogReturnCalculator().buildSanitizedSeries(rows, "1d", calendar).returnObservations();
+        assertEquals(Math.log(1.04), result.get(1).intradayCloseToCloseReturn(), 1e-15);
+        assertEquals(Math.log(1.02), result.get(1).overnightOpenToPrevCloseReturn(), 1e-15);
+        assertTrue(Double.isNaN(result.get(2).intradayCloseToCloseReturn()));
+        assertNull(result.get(2).overnightOpenToPrevCloseReturn());
+    }
+
     private static OhlcBarObservation minuteAfter(OhlcBarObservation bar, long minutes, String close) {
         var price = new BigDecimal(close);
         return new OhlcBarObservation(bar.instrumentToken(), "1m", bar.bucketStartTime().plusSeconds(60 * minutes),

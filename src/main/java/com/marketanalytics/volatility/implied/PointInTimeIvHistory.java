@@ -8,6 +8,7 @@ import com.marketanalytics.ingestion.shadow.ShardHistory;
 import com.marketanalytics.pricing.iv.ImpliedVolatilityResult;
 import java.time.Instant;
 import java.time.Duration;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
@@ -17,8 +18,13 @@ public final class PointInTimeIvHistory {
 
     public record Cohort(UUID contract, UUID underlying, Instant expiry, PricingModelType model,
                          PremiumSource premiumSource, String generation, String formulaVersion) {}
-    public record Sample(Cohort cohort, UUID sourceIdentity, Instant observedAt, Instant knownAt,
+    public record Sample(Cohort cohort, UUID sourceIdentity, UUID valuationIdentity, Instant observedAt,
+                         Instant valuationAt, Instant knownAt,
                          double strike, double timeToExpiry, ImpliedVolatilityResult inversion) {
+        public Sample(Cohort cohort, UUID sourceIdentity, Instant observedAt, Instant knownAt,
+                      double strike, double timeToExpiry, ImpliedVolatilityResult inversion) {
+            this(cohort, sourceIdentity, sourceIdentity, observedAt, observedAt, knownAt, strike, timeToExpiry, inversion);
+        }
         public boolean eligible() {
             return inversion.isSuccess() && Double.isFinite(inversion.impliedVolatility());
         }
@@ -44,7 +50,11 @@ public final class PointInTimeIvHistory {
                 new Sample(new Cohort(option.instrument().canonicalId(), option.instrument().underlyingId(),
                         valuation.terms().expiry(), valuation.input().model(), entry.getKey(),
                         valuation.terms().generation(), valuation.formulaVersion()), option.id(),
-                        option.clocks().marketAt(), knowledge, valuation.input().strike(),
+                        UUID.nameUUIDFromBytes((option.id() + "|" + valuation.context().id() + "|" + valuation.valuationTime()
+                                + "|" + knowledge + "|" + valuation.terms() + "|" + valuation.input() + "|"
+                                + entry.getKey() + "|" + entry.getValue().inversion() + "|" + valuation.formulaVersion())
+                                .getBytes(StandardCharsets.UTF_8)),
+                        option.clocks().marketAt(), valuation.valuationTime(), knowledge, valuation.input().strike(),
                         valuation.input().time(), entry.getValue().inversion())).toList();
     }
 
@@ -52,19 +62,23 @@ public final class PointInTimeIvHistory {
         if (minimum < 2 || prior.size() > 16384 || from == null || knownCut == null) {
             throw new IllegalArgumentException("Invalid IV comparison window");
         }
-        if (!current.eligible() || current.knownAt().isAfter(knownCut) || !from.isBefore(current.observedAt())) {
+        if (!current.eligible() || current.knownAt().isAfter(knownCut) || !from.isBefore(current.valuationAt())) {
             return new Comparison(Status.INSUFFICIENT_HISTORY, 0, null, null);
         }
         var bySource = new HashMap<UUID, Sample>();
+        var byValuation = new HashMap<UUID, Sample>();
+        var samplingOrder = java.util.Comparator.comparing(Sample::valuationAt).thenComparing(Sample::knownAt)
+                .thenComparing(Sample::valuationIdentity);
         for (var sample : prior) {
             if (!current.cohort().equals(sample.cohort()) || !sample.eligible()
                     || sample.sourceIdentity().equals(current.sourceIdentity())
-                    || sample.observedAt().isBefore(from) || !sample.observedAt().isBefore(current.observedAt())
+                    || sample.valuationAt().isBefore(from) || !sample.valuationAt().isBefore(current.valuationAt())
                     || sample.knownAt().isAfter(knownCut)) continue;
-            var before = bySource.putIfAbsent(sample.sourceIdentity(), sample);
+            var before = byValuation.putIfAbsent(sample.valuationIdentity(), sample);
             if (before != null && !before.equals(sample)) {
                 return new Comparison(Status.INCONSISTENT_HISTORY, bySource.size(), null, null);
             }
+            bySource.merge(sample.sourceIdentity(), sample, (a, b) -> samplingOrder.compare(a, b) <= 0 ? a : b);
         }
         int size = bySource.size();
         if (size < minimum) return new Comparison(Status.INSUFFICIENT_HISTORY, size, null, null);

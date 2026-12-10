@@ -110,6 +110,22 @@ class PointInTimeSurfaceTest {
         assertEquals(NOW.plusSeconds(10), PointInTimeIvHistory.observations(revisedCut).getFirst().knownAt());
     }
 
+    @Test
+    void repeatedQuoteRevaluationsRemainDistinctButContributeOneHistoricalSample() {
+        var current = PointInTimeIvHistory.observations(result(7, 98, false, .20, null)).getFirst();
+        var at = NOW.minusSeconds(20);
+        UUID source = new UUID(1, 1);
+        var earlier = new PointInTimeIvHistory.Sample(current.cohort(), source, new UUID(2, 1), at, at, at,
+                98, current.timeToExpiry(), current.inversion());
+        var revaluation = new PointInTimeIvHistory.Sample(current.cohort(), source, new UUID(2, 2), at,
+                at.plusSeconds(1), at.plusSeconds(1), 98, current.timeToExpiry(), current.inversion());
+        var other = new PointInTimeIvHistory.Sample(current.cohort(), new UUID(1, 2), at, at,
+                98, current.timeToExpiry(), current.inversion());
+        var result = PointInTimeIvHistory.compare(current, List.of(revaluation, other, earlier, earlier), at, NOW, 2);
+        assertEquals(PointInTimeIvHistory.Status.AVAILABLE, result.status());
+        assertEquals(2, result.samples());
+    }
+
     private static PointInTimeSurface.Cut cut(Instant expiry) {
         return new PointInTimeSurface.Cut(ID, NOW, NOW, "g", expiry, BLACK_76, PremiumSource.MID);
     }

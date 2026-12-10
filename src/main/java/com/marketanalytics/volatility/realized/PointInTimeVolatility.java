@@ -68,7 +68,22 @@ public final class PointInTimeVolatility {
     public record Estimate(double annualVariance, double annualVolatility) {}
     public record Result(String formulaVersion, Request window, Status status, int bars, int returns,
                          Estimate closeToClose, Estimate parkinson, Estimate garmanKlass, Estimate rogersSatchell,
-                         Estimate yangZhang, Double intradayRealizedVariance, List<UUID> revisions) {}
+                         Estimate yangZhang, Double intradayRealizedVariance, List<UUID> revisions) {
+        public Coverage coverage() {
+            var slots = revisions.isEmpty() ? List.<Slot>of() : window.expected();
+            return new Coverage(window.expected().size(), bars, returns,
+                    slots.isEmpty() ? null : slots.getFirst().start(),
+                    slots.isEmpty() ? null : slots.getLast().end(),
+                    closeToClose == null ? 0 : returns, parkinson == null ? 0 : bars,
+                    garmanKlass == null ? 0 : bars, rogersSatchell == null ? 0 : bars,
+                    yangZhang == null ? 0 : returns, intradayRealizedVariance == null ? 0 : returns,
+                    yangZhang == null ? null : revisions.getFirst(), window.periodsPerYear());
+        }
+    }
+    public record Coverage(int requestedBars, int matchedBars, int adjacentReturns, Instant effectiveStart,
+                           Instant effectiveEnd, int closeToCloseReturns, int parkinsonBars, int garmanKlassBars,
+                           int rogersSatchellBars, int yangZhangSessionPairs, int realizedVarianceReturns,
+                           UUID yangZhangPriorCloseRevision, double periodsPerYear) {}
     private record Versioned(int revision, Candle bar, Correction correction, Binding binding, UUID id) {
         boolean sameRevision(Versioned other) {
             return binding.equals(other.binding) && bar.equals(other.bar)

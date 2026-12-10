@@ -3,6 +3,8 @@ package com.marketanalytics.ingestion.shadow;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.marketanalytics.pricing.iv.BrentImpliedVolatilitySolver;
+import com.marketanalytics.pricing.service.AlignedOptionValuation;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigDecimal;
 import java.nio.file.Files;
@@ -10,6 +12,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import org.apache.kafka.streams.Topology;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -17,6 +20,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.annotation.Value;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(prefix = "analytics.shadow", name = "enabled", havingValue = "true")
@@ -49,7 +53,8 @@ class ShadowConfiguration {
     }
 
     record Deployment(String epoch, int partitions, BigDecimal strikeBucketWidth,
-                      List<RoutingPlan.Placement> placements, ReferenceSnapshot.Manifest references) {}
+                      List<RoutingPlan.Placement> placements, ReferenceSnapshot.Manifest references,
+                      Map<String, String> topicIds) {}
 
     static ObjectMapper codec(ObjectMapper base) {
         return base.copy()
@@ -60,7 +65,9 @@ class ShadowConfiguration {
     }
 
     @Bean
-    ShadowRuntime shadowMarketState(Settings settings, ObjectMapper mapper, MeterRegistry metrics) throws java.io.IOException {
+    ShadowRuntime shadowMarketState(Settings settings, ObjectMapper mapper, MeterRegistry metrics,
+                                   BrentImpliedVolatilitySolver solver,
+                                   @Value("${analytics.shadow.chain-cuts-enabled:false}") boolean cutsEnabled) throws java.io.IOException {
         ObjectMapper json = codec(mapper);
         if (Files.size(settings.manifest()) > 8 * 1024 * 1024) {
             throw new IllegalArgumentException("Shadow deployment manifest exceeds 8 MiB");
@@ -78,9 +85,16 @@ class ShadowConfiguration {
         String fingerprint = MbdcObservationDecoder.digest(json.writeValueAsBytes(List.of(
                 "source-event-dedup-v3", MbdcObservationDecoder.digest(manifest), settings.quoteHistory(), settings.dedupRetention().toMillis(),
                 settings.sourceTopics().stream().sorted().toList())));
-        Topology topology = new ShadowTopology(json, references, routing, topics, Clock.systemUTC(), metrics,
-                fingerprint, settings.quoteHistory(), settings.dedupRetention())
-                .build(settings.sourceTopics().toArray(String[]::new));
-        return new ShadowRuntime(settings, routing, topics, topology, metrics);
+        if (cutsEnabled) fingerprint = MbdcObservationDecoder.digest((fingerprint + "|chain-cuts-v1")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var builder = new ShadowTopology(json, references, routing, topics, Clock.systemUTC(), metrics,
+                fingerprint, settings.quoteHistory(), settings.dedupRetention());
+        var sourceTopics = settings.sourceTopics().toArray(String[]::new);
+        var additional = cutsEnabled ? ShadowTopology.CutTopics.from(settings.namespace(), config.epoch()) : null;
+        Topology topology = cutsEnabled ? builder.buildCuts(additional, new ChainCutCoordinator(new AlignedOptionValuation(solver)), sourceTopics)
+                : builder.build(sourceTopics);
+        return new ShadowRuntime(settings, routing, topics, topology, metrics,
+                additional == null ? List.of() : additional.all(),
+                config.topicIds() == null ? Map.of() : config.topicIds());
     }
 }
