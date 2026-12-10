@@ -5,7 +5,7 @@ import com.marketanalytics.pricing.model.PricingModelType;
 import java.util.Objects;
 
 public final class BlackScholesFormula {
-    public static final String VERSION = "european-lognormal-v2";
+    public static final String VERSION = "european-lognormal-v3";
 
     private BlackScholesFormula() {}
 
@@ -47,7 +47,7 @@ public final class BlackScholesFormula {
     public static final class Prepared {
         private final Input input;
         private final boolean forward;
-        private final double sign, a, x, k, rootTime, carry, moneyness, lower;
+        private final double sign, a, x, k, rootTime, carry, moneyness, spread, lower;
 
         private Prepared(Input input) {
             this.input = input;
@@ -63,7 +63,7 @@ public final class BlackScholesFormula {
             double logRatio = Math.abs(diff) <= input.strike() * .5 ? Math.log1p(diff / input.strike())
                     : Math.log(input.underlying()) - Math.log(input.strike());
             moneyness = t == 0 ? logRatio : Math.fma(carry, t, logRatio);
-            double spread = t == 0 ? diff : moneyness >= 0
+            spread = t == 0 ? diff : moneyness >= 0
                     ? -x * Math.expm1(-moneyness) : k * Math.expm1(moneyness);
             if (!positive(x) || !positive(k) || !Double.isFinite(spread) || !Double.isFinite(moneyness)) {
                 throw new IllegalArgumentException("Discounted model coordinate out of range");
@@ -84,7 +84,7 @@ public final class BlackScholesFormula {
             double w = width(vol);
             if (w == 0) return lower;
             double center = moneyness / w;
-            return lower + extrinsic(w, center + .5 * w, center - .5 * w);
+            return lower + extrinsic(w, center, center + .5 * w, center - .5 * w);
         }
 
         public Valuation evaluate(double vol) {
@@ -97,7 +97,7 @@ public final class BlackScholesFormula {
             }
             double center = moneyness / w;
             double d1 = center + .5 * w, d2 = center - .5 * w;
-            double extra = extrinsic(w, d1, d2), price = lower + extra;
+            double extra = extrinsic(w, center, d1, d2), price = lower + extra;
             double delta = sign * a * NormalDistribution.cdf(sign * d1);
             double density = NormalDistribution.pdf(d1);
             double time = input.time(), rate = input.rate(), yield = input.yield();
@@ -120,9 +120,13 @@ public final class BlackScholesFormula {
                     Double.isFinite(d1) ? d1 : null, Double.isFinite(d2) ? d2 : null);
         }
 
-        private double extrinsic(double w, double d1, double d2) {
-            if (moneyness == 0 && w < 1e-3) {
-                return k * NormalDistribution.pdf(0) * w * (1 - w * w / 24);
+        private double extrinsic(double w, double center, double d1, double d2) {
+            if (w < 1e-4 && Math.abs(center) <= 8) {
+                // Integrate the density over the narrow CDF interval before subtracting the carry spread.
+                double z = -Math.abs(center);
+                double base = moneyness <= 0 ? x : k;
+                double interval = NormalDistribution.pdf(z) * (1 + (z * z - 1) * w * w / 24);
+                return Math.fma(base * interval, w, -Math.abs(spread) * NormalDistribution.cdf(z - .5 * w));
             }
             double first = moneyness <= 0 ? x * NormalDistribution.cdf(d1) : k * NormalDistribution.cdf(-d2);
             double second = moneyness <= 0 ? k * NormalDistribution.cdf(d2) : x * NormalDistribution.cdf(-d1);

@@ -14,6 +14,8 @@ flowchart LR
 
 `PointInTimeVolatility.calculate` selects revisions by expected slot, provider-qualified identity and the caller's market/knowledge cuts. It rejects incomplete coverage and conflicting winning revisions. The shared estimator classes own the formulas. `PointInTimeIvHistory` carries inversion status, conditioning, source identity, expiry, observed time and analytical availability. `PointInTimeSurface.build` uses conditional OTM wings with fixed-coordinate Delta interpolation, then `between` interpolates total variance at common forward log-moneyness. These bounded calculations work on caller-owned observations. Chain assembly, archival read wiring and job execution remain later responsibilities.
 
+`realized-window-v2` preserves the raw return sum for a verified shortened final slot and suppresses fixed-frequency annualized values. `observed-slices-v2` carries solver evidence through market-calibrated nodes, retains inspectable observed anomalies, and gates interpolation on price consistency and reference compatibility. `european-lognormal-v3` identifies the narrow-width correction and nonlinear IV conditioning contract. Shadow processing continues to stop at durable dispositions and retained state. The calculation boundary accepts explicitly selected histories.
+
 ## Current Batch 2 numerical boundary
 
 ```mermaid

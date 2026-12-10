@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -240,25 +241,35 @@ public class RealizedVolatilityService {
      * Computes horizon log return ln(P_t / P_{t - horizonMinutes}) from the 1-minute bar series (for 1m, 5m, 15m, 30m returns).
      */
     public Optional<Double> computeHorizonLogReturn(String underlyingSymbol, int horizonMinutes) {
-        if (horizonMinutes <= 0) {
+        if (horizonMinutes <= 0 || horizonMinutes >= maxRetainedBarsPerSeries) {
             return Optional.empty();
         }
         String normSymbol = InstrumentMasterSnapshotClient.normalizeUnderlyingSymbol(underlyingSymbol);
         NavigableMap<Instant, OhlcBarObservation> timeline = barStore.get(new SeriesKey(normSymbol, "1m"));
-        if (timeline == null || timeline.size() < horizonMinutes + 1) {
+        if (timeline == null) {
             return Optional.empty();
         }
-        List<OhlcBarObservation> bars;
+        OhlcBarObservation latest;
+        OhlcBarObservation prior;
         synchronized (timeline) {
-            bars = new ArrayList<>(timeline.values());
+            if (timeline.size() <= horizonMinutes) return Optional.empty();
+            var bars = timeline.descendingMap().values().iterator();
+            latest = bars.next();
+            prior = latest;
+            for (int i = 0; i <= horizonMinutes; i++) {
+                if (!prior.bucketStartTime().plus(1, ChronoUnit.MINUTES).equals(prior.bucketEndTime())
+                        || !latest.tradingDateIst().equals(prior.tradingDateIst())) {
+                    return Optional.empty();
+                }
+                if (i < horizonMinutes) {
+                    var previous = bars.next();
+                    if (!previous.bucketEndTime().equals(prior.bucketStartTime())) return Optional.empty();
+                    prior = previous;
+                }
+            }
         }
-        if (bars.size() <= horizonMinutes) {
-            return Optional.empty();
-        }
-        OhlcBarObservation latest = bars.getLast();
-        OhlcBarObservation prior = bars.get(bars.size() - 1 - horizonMinutes);
         double ret = logReturnCalculator.computeSimpleLogReturn(latest.close(), prior.close());
-        return Double.isNaN(ret) ? Optional.empty() : Optional.of(ret);
+        return Double.isFinite(ret) ? Optional.of(ret) : Optional.empty();
     }
 
     public double resolveAnnualizationPeriodsPerYear(String timeframeCode) {

@@ -1,5 +1,34 @@
 # Execution tracker
 
+## Adversarial review of Prompts 6 and 7
+
+Review baseline `0960225b4588bcd8c41767559b281bdb48446b7b`. Local and remote `main` matched. Baseline offline Maven discovered 156 tests and passed 142, with 14 opt-in skips. The two Decimal oracles executed against the verified mathematical reconstruction. The proprietary source PDF was unavailable in the workspace.
+
+| Finding | Severity / disposition | Implementation and regression evidence |
+| --- | --- | --- |
+| IR-01 / FR03 | P1, residual defect fixed | `BrentImpliedVolatilitySolver` checks the premium interval against model prices at volatility limits, retaining the local Vega estimate as a diagnostic. `EuropeanKernelTest` distinguishes the exact and tick-quantized versions of the same premium. |
+| IR-02 / FR02, FR10 | P0, residual provenance defect fixed | Independent inputs retain as-of, availability, identity and method evidence. `AlignedOptionValuation.Result` preserves the actual selection cut. `PointInTimeSurfaceTest` prevents an IV result from being relabeled under earlier knowledge. |
+| IR-03 / FR02, FR04 | P1, residual maturity defect fixed | `AlignedOptionValuationTest` verifies that same-date futures with missing or different exact expiry cannot serve as observed Black-76 coordinates. Legacy date/session settings remain documented assumptions outside PIT use. |
+| IR-04 / FR06, FR10 | P1, residual statistical and revision defect fixed | `MbdcObservationDecoder` retains the frozen clock and grid checks. `PointInTimeVolatilityTest` covers partial-period annualization, conflicting equal-sequence lineage and a correction excluded at an earlier cut. |
+| IR-05 | Verified fixed within dedup retention | `ShadowTopology` gives the journal a UUID-keyed router owner. `ShadowKafkaRuntimeTest` checks cross-partition replay and conflicting bindings. Earlier admitted observations retain their identity and audit history. |
+| IR-06 | Verified fixed within quote-history retention | `ShardQuoteStore` returns duplicate, eviction and outside-history dispositions. `ShadowFoundationTest` and the isolated fan-out fixture distinguish journal durability from in-cache coverage. |
+| IR-07 | P1, partially fixed | `ShadowRuntime` rejects prior output with total offset loss in both bootstrap modes. The isolated fixture covers retained-start loss and missing group positions. Same-name topic recreation and compacted state completeness still require independent deployment attestation. |
+| Narrow near-ATM pricing / FR02 | P1, fixed | `BlackScholesFormula.Prepared` evaluates the small CDF interval directly. The Decimal oracle distinguishes two adjacent representable coordinates. |
+| Legacy fixed-minute returns / FR06 | P1, fixed | `RealizedVolatilityService.computeHorizonLogReturn` requires full contiguous same-session minute bars. The regression inserts a missing minute and verifies availability and the exact endpoint return. |
+| Relative volatility and surface quality / FR11–12 | P1, fixed for reviewed callers | Surface slices preserve IV status and refuse synthetic values through conflicting price grids. Calendar joins require compatible venue and carry references. Delta wings require a unique strike-ordered branch. Prior IV cohorts retain original calculation cuts. |
+
+| Requirement | Verified scope | Remaining evidence or later responsibility |
+| --- | --- | --- |
+| FR01 and FR10 / Batch 1 | Frozen-source structural fixtures, effective binding, separated clocks, exact maturity and correction-aware caller cuts | Deployment reference evidence, full progress vectors, revision-pinned historical orchestration and changelog attestation |
+| FR02–FR05 / M01–M16 and M28 | Shared European price, IV and eight derivatives, carry equivalence, parity bands, and unchanged legacy basis and carry. Verified by `EuropeanKernelTest`, `AlignedOptionValuationTest` and `PointInTimeSurfaceTest` | Legacy reference conventions and coherent scheduling remain live activation gates |
+| FR06 / M17–M22 | Five statistical estimators and raw realized variance retained. Daily Decimal fixture and correction, adjacency and shortened-slot adversaries verify the assigned scope | Caller-supplied verified sessions and corporate-action-consistent series. Incremental scheduling and annualized partial-window assumptions remain outside this calculation contract |
+| FR11–FR12 / M23–M25 | Prior-only exact-cohort ranks, descriptive same-horizon spreads, OTM smile, ATM and unique Delta wings, total-variance terms and finite-grid diagnostics | Coverage and input lineage from a coordinated live or historical cut. Reproducible term interpolation requires evidenced compatible carry |
+| FR14 and FR16 / M26 | Caller-owned observed India VIX selection with identity and clock evidence | Live VIX evidence, official replication and SVI calibration remain gated |
+| FR17 | Isolated broker checks and bounded local harnesses | SLO-sized sustained throughput, stage attribution and production failure drills |
+| FR07–FR09, FR13, FR15 and FR18 | Existing features retained where present. New work remains assigned to later scope, conditional approval or another service | Premium attribution, chain coordination, downstream features and forecasting remain outside this review |
+
+Reproduce the numerical references and opt-in tests with the [test strategy](../architecture/TESTING_STRATEGY.md). The [review measurements](../architecture/PERFORMANCE_ARCHITECTURE.md#adversarial-review-measurements) retain the disclosure of throughput, allocations, backlog and unresolved production limits.
+
 ## Prompt 7 remediation and Batch 3
 
 Starting revision `4465b08ad2acbb792eccf568a22702b0cc76c6af`. Baseline Maven accepted 145 discovered tests with 133 passed and 12 opt-in skips. Work includes bounded point-in-time completed-bar and surface calculations, with runtime release gates remaining separate.

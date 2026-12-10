@@ -39,9 +39,7 @@ public final class PointInTimeIvHistory {
     public static List<Sample> observations(AlignedOptionValuation.Result valuation) {
         if (valuation.inputQuality() != CanonicalObservation.Reason.ACCEPTED || valuation.input() == null) return List.of();
         var option = valuation.option();
-        var context = valuation.context();
-        Instant knowledge = later(valuation.valuationTime(),
-                later(valuation.terms().knownAt(), later(option.clocks().knownAt(), context.clocks().knownAt())));
+        Instant knowledge = valuation.knowledgeCut();
         return valuation.calibrations().entrySet().stream().sorted(java.util.Map.Entry.comparingByKey()).map(entry ->
                 new Sample(new Cohort(option.instrument().canonicalId(), option.instrument().underlyingId(),
                         valuation.terms().expiry(), valuation.input().model(), entry.getKey(),
@@ -114,5 +112,4 @@ public final class PointInTimeIvHistory {
         return Double.isFinite(points) && points > 0 ? new ObservedVix(points, points / 100, observation) : null;
     }
 
-    private static Instant later(Instant a, Instant b) { return a.isAfter(b) ? a : b; }
 }

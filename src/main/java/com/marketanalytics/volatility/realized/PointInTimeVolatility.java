@@ -1,10 +1,12 @@
 package com.marketanalytics.volatility.realized;
 
 import com.marketanalytics.ingestion.shadow.CanonicalObservation;
+import com.marketanalytics.ingestion.shadow.CanonicalObservation.Binding;
 import com.marketanalytics.ingestion.shadow.CanonicalObservation.Candle;
 import com.marketanalytics.ingestion.shadow.CanonicalObservation.Correction;
 import com.marketanalytics.volatility.realized.LogReturnCalculator.BarReturnObservation;
 import com.marketanalytics.volatility.realized.LogReturnCalculator.OhlcBarObservation;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -13,14 +15,14 @@ import java.util.UUID;
 
 /** A bounded completed-bar calculation over an explicit calendar-derived slot schedule. */
 public final class PointInTimeVolatility {
-    public static final String VERSION = "realized-window-v1";
+    public static final String VERSION = "realized-window-v2";
     private final RollingVolatilityCalculator rolling = new RollingVolatilityCalculator();
     private final ParkinsonVolatilityCalculator parkinson = new ParkinsonVolatilityCalculator();
     private final GarmanKlassVolatilityCalculator garmanKlass = new GarmanKlassVolatilityCalculator();
     private final RogersSatchellVolatilityCalculator rogersSatchell = new RogersSatchellVolatilityCalculator();
     private final YangZhangVolatilityCalculator yangZhang = new YangZhangVolatilityCalculator(rogersSatchell);
 
-    public enum Status { COMPLETE, INSUFFICIENT, MISSING_COVERAGE, CONFLICTING_REVISIONS }
+    public enum Status { COMPLETE, INSUFFICIENT, MISSING_COVERAGE, CONFLICTING_REVISIONS, INCOMPATIBLE_PERIODS, INCOMPATIBLE_BINDING }
     public enum Basis { ADJACENT_INTRADAY, SUCCESSIVE_TRADING_SESSIONS }
     /** The session ID and explicit interval come from the caller's verified calendar. */
     public record Slot(Instant start, Instant end, String sessionId) {
@@ -37,13 +39,21 @@ public final class PointInTimeVolatility {
             expected = List.copyOf(expected);
             if (instrument == null || !named(provider) || !named(referenceGeneration) || !named(datasetRevision)
                     || !named(windowId) || !named(timeFrame) || basis == null || marketCut == null || knowledgeCut == null
+                    || knowledgeCut.isBefore(marketCut) || Candle.nominalSeconds(timeFrame) == 0
                     || !Double.isFinite(periodsPerYear) || periodsPerYear <= 0 || expected.size() > 4096
                     || (basis == Basis.SUCCESSIVE_TRADING_SESSIONS) != timeFrame.equals("ONE_DAY")) {
                 throw new IllegalArgumentException("Invalid volatility window");
             }
+            var nominal = Duration.ofSeconds(Candle.nominalSeconds(timeFrame));
             for (int i = 0; i < expected.size(); i++) {
                 Slot slot = expected.get(i);
                 if (slot.end().isAfter(marketCut)) throw new IllegalArgumentException("Slot after market cut");
+                if (basis == Basis.ADJACENT_INTRADAY) {
+                    int length = Duration.between(slot.start(), slot.end()).compareTo(nominal);
+                    if (length > 0 || length < 0 && i != expected.size() - 1) {
+                        throw new IllegalArgumentException("Non-final or oversized irregular intraday slot");
+                    }
+                }
                 if (i == 0) continue;
                 Slot prior = expected.get(i - 1);
                 boolean sameSession = prior.sessionId().equals(slot.sessionId());
@@ -59,7 +69,12 @@ public final class PointInTimeVolatility {
     public record Result(String formulaVersion, Request window, Status status, int bars, int returns,
                          Estimate closeToClose, Estimate parkinson, Estimate garmanKlass, Estimate rogersSatchell,
                          Estimate yangZhang, Double intradayRealizedVariance, List<UUID> revisions) {}
-    private record Versioned(int revision, Candle bar, UUID id) {}
+    private record Versioned(int revision, Candle bar, Correction correction, Binding binding, UUID id) {
+        boolean sameRevision(Versioned other) {
+            return binding.equals(other.binding) && bar.equals(other.bar)
+                    && java.util.Objects.equals(correction, other.correction);
+        }
+    }
 
     public Result calculate(Request window, List<CanonicalObservation> observations) {
         if (observations.size() > 65_536) throw new IllegalArgumentException("Input exceeds bounded correction window");
@@ -67,6 +82,7 @@ public final class PointInTimeVolatility {
         for (Slot slot : window.expected()) required.put(slot.start(), slot);
         var selected = new HashMap<Instant, Versioned>();
         var conflicts = new java.util.HashSet<Instant>();
+        var correctionIds = new HashMap<UUID, Correction>();
         for (var observation : observations) {
             if (!matches(window, observation)) continue;
             var correction = observation.body() instanceof Correction c ? c : null;
@@ -75,15 +91,21 @@ public final class PointInTimeVolatility {
             if (bar == null || !bar.timeFrame().equals(window.timeFrame())
                     || correction != null && correction.appliedAt().isAfter(window.knowledgeCut())) continue;
             var slot = required.get(bar.bucketStartTime());
-            if (slot == null || !slot.end().equals(bar.bucketEndTime()) || !bar.isClosed() || bar.isSynthetic()
-                    || bar.generatedAt().isAfter(window.knowledgeCut())) continue;
-            var next = new Versioned(correction == null ? 0 : correction.correctionSequence(), bar, observation.id());
+            if (slot == null || bar.generatedAt().isAfter(window.knowledgeCut())) continue;
+            if (correction != null) {
+                var previousCorrection = correctionIds.putIfAbsent(correction.correctionId(), correction);
+                if (previousCorrection != null && !previousCorrection.equals(correction)) {
+                    return unavailable(window, Status.CONFLICTING_REVISIONS, 0);
+                }
+            }
+            var next = new Versioned(correction == null ? 0 : correction.correctionSequence(), bar, correction,
+                    observation.instrument(), observation.id());
             var previous = selected.get(slot.start());
             if (previous == null || next.revision() > previous.revision()) {
                 selected.put(slot.start(), next);
                 conflicts.remove(slot.start());
             } else if (next.revision() == previous.revision()) {
-                if (!next.bar().equals(previous.bar())) conflicts.add(slot.start());
+                if (!next.sameRevision(previous)) conflicts.add(slot.start());
                 else if (next.id().compareTo(previous.id()) < 0) selected.put(slot.start(), next);
             }
         }
@@ -95,9 +117,16 @@ public final class PointInTimeVolatility {
         var ids = new ArrayList<UUID>(selected.size());
         var returns = new ArrayList<BarReturnObservation>(selected.size() - 1);
         double sumSquares = 0;
+        Binding binding = selected.get(window.expected().getFirst().start()).binding();
         for (Slot slot : window.expected()) {
             var version = selected.get(slot.start());
             var bar = version.bar();
+            if (!binding.equals(version.binding())) {
+                return unavailable(window, Status.INCOMPATIBLE_BINDING, selected.size());
+            }
+            if (!slot.end().equals(bar.bucketEndTime())) {
+                return unavailable(window, Status.MISSING_COVERAGE, selected.size());
+            }
             var ohlc = new OhlcBarObservation(0, window.basis() == Basis.SUCCESSIVE_TRADING_SESSIONS ? "1d" : window.timeFrame(),
                     bar.bucketStartTime(), bar.bucketEndTime(), bar.open(), bar.high(), bar.low(), bar.close(),
                     bar.volume(), bar.isClosed(), bar.isSynthetic());
@@ -111,6 +140,12 @@ public final class PointInTimeVolatility {
             ids.add(version.id());
         }
         double annual = window.periodsPerYear();
+        Slot last = window.expected().getLast();
+        if (window.basis() == Basis.ADJACENT_INTRADAY
+                && !Duration.between(last.start(), last.end()).equals(Duration.ofSeconds(Candle.nominalSeconds(window.timeFrame())))) {
+            return new Result(VERSION, window, Status.INCOMPATIBLE_PERIODS, bars.size(), returns.size(),
+                    null, null, null, null, null, Double.isFinite(sumSquares) ? sumSquares : null, List.copyOf(ids));
+        }
         return new Result(VERSION, window, Status.COMPLETE, bars.size(), returns.size(),
                 estimate(rolling.calculate(returns, annual).sampleAnnualizedVol()),
                 estimate(parkinson.calculate(bars, annual)), estimate(garmanKlass.calculate(bars, annual)),

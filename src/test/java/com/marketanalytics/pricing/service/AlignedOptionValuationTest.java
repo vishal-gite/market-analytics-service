@@ -2,6 +2,8 @@ package com.marketanalytics.pricing.service;
 
 import com.marketanalytics.ingestion.shadow.ShardHistory;
 import com.marketanalytics.pricing.iv.BrentImpliedVolatilitySolver;
+import com.marketanalytics.volatility.implied.PointInTimeIvHistory;
+import com.marketanalytics.volatility.implied.PointInTimeSurface;
 import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -66,6 +68,45 @@ class AlignedOptionValuationTest {
         assertEquals(Reason.MISSING_REFERENCE, calculate(option, fresh, null).inputQuality());
         assertEquals(Reason.INVALID_MARKET_VALUE, service.calculate(new ShardHistory(List.of(option)), OPTION,
                 new ShardHistory(List.of(fresh)), SPOT, BLACK_76, AT, AT, terms, policy, null).inputQuality());
+    }
+
+    @Test
+    void black76RequiresTheExactFutureMaturityAndRetainsTheKnowledgeCut() {
+        var option = observation(true, AT, null, "150", "150");
+        var spot = observation(false, AT, "26000", null, null);
+        var binding = new Binding(SPOT, SPOT, "fixture", 1, "NSE", "fixture", "future", Product.FUTURE,
+                option.instrument().expiry(), null, null, null, null, "future-spec");
+        var clocks = new Clocks(AT, AT, AT, null, AT, AT, AT, AT, AT, AT, TimestampSource.EXCHANGE_WIRE);
+        for (var expiry : new Instant[]{null, EXPIRY.plusSeconds(900), EXPIRY}) {
+            var future = new CanonicalObservation(1, SPOT, spot.source(), binding, clocks,
+                    new Quality(true, Reason.ACCEPTED, false, "reference", true, expiry), spot.body());
+            var result = service.calculate(new ShardHistory(List.of(option)), OPTION, new ShardHistory(List.of(future)),
+                    SPOT, BLACK_76, AT, AT.plusSeconds(60), terms, policy, null);
+            assertEquals(expiry == null ? Reason.MISSING_REFERENCE : expiry.equals(EXPIRY)
+                    ? Reason.ACCEPTED : Reason.IDENTITY_CONFLICT, result.inputQuality());
+            assertEquals(AT.plusSeconds(60), result.knowledgeCut());
+        }
+    }
+
+    @Test
+    void alignedMidPremiumFlowsToHistoryAndAnObservedSurfaceNode() {
+        var result = calculate(observation(true, AT, null, "150", "150"),
+                observation(false, AT, "26000", null, null), terms);
+        var source = AlignedOptionValuation.PremiumSource.MID;
+        var cut = new PointInTimeSurface.Cut(SPOT, AT, AT, "reference", EXPIRY, BLACK_SCHOLES_MERTON, source);
+        // The BSM forward is above the listed strike, so this call survives in the observed legs, outside the OTM smile.
+        var surface = new PointInTimeSurface().build(cut, List.of(result), 1e-8);
+        assertEquals(1, surface.observations().size());
+        var node = surface.observations().getFirst();
+        assertEquals(OPTION, node.contract());
+        assertEquals(AT, node.availableAt());
+        assertEquals(150, node.premium());
+        assertEquals(.09277283119779146, node.iv(), 1e-8);
+        assertNull(surface.atm());
+        var sample = PointInTimeIvHistory.observations(result).stream()
+                .filter(candidate -> candidate.cohort().premiumSource() == source).findFirst().orElseThrow();
+        assertTrue(sample.eligible());
+        assertEquals(node.inversion(), sample.inversion());
     }
 
     private AlignedOptionValuation.Result calculate(CanonicalObservation option, CanonicalObservation spot,

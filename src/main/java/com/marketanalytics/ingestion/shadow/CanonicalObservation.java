@@ -64,7 +64,21 @@ public record CanonicalObservation(
                         Integer totalBuyQuantity, Integer totalSellQuantity) implements Body {}
     public record Candle(Instant bucketStartTime, Instant bucketEndTime, String timeFrame, BigDecimal open,
                          BigDecimal high, BigDecimal low, BigDecimal close, long volume, Long openInterest,
-                         int tickCount, boolean isClosed, boolean isSynthetic, Instant generatedAt) implements Body {}
+                         int tickCount, boolean isClosed, boolean isSynthetic, Instant generatedAt) implements Body {
+        public static long nominalSeconds(String timeFrame) {
+            return switch (timeFrame) {
+                case "ONE_MINUTE" -> 60;
+                case "THREE_MINUTE" -> 180;
+                case "FIVE_MINUTE" -> 300;
+                case "TEN_MINUTE" -> 600;
+                case "FIFTEEN_MINUTE" -> 900;
+                case "THIRTY_MINUTE" -> 1800;
+                case "ONE_HOUR" -> 3600;
+                case "ONE_DAY" -> 86400;
+                default -> 0;
+            };
+        }
+    }
     public record Correction(UUID correctionId, int correctionSequence, Instant appliedAt, String reason,
                              Candle originalCandle, Candle correctedCandle) implements Body {}
 }

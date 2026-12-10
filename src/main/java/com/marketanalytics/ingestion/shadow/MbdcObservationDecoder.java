@@ -147,6 +147,8 @@ final class MbdcObservationDecoder {
             }
             if (body instanceof Correction correction
                     && (!validCandleClock(correction.originalCandle(), publishedAt, receivedAt)
+                        || correction.originalCandle().generatedAt()
+                            .isAfter(correction.correctedCandle().generatedAt().plusSeconds(2))
                         || correction.appliedAt().isAfter(publishedAt.plusSeconds(2))
                         || correction.correctedCandle().generatedAt().isAfter(correction.appliedAt().plusSeconds(2)))) {
                 return reject(input, value, eventId, schema, Reason.MALFORMED);
@@ -305,17 +307,7 @@ final class MbdcObservationDecoder {
     }
 
     private boolean validCandleDuration(Candle bar, Binding binding, Instant knownAt) {
-        long seconds = switch (bar.timeFrame()) {
-            case "ONE_MINUTE" -> 60;
-            case "THREE_MINUTE" -> 180;
-            case "FIVE_MINUTE" -> 300;
-            case "TEN_MINUTE" -> 600;
-            case "FIFTEEN_MINUTE" -> 900;
-            case "THIRTY_MINUTE" -> 1800;
-            case "ONE_HOUR" -> 3600;
-            case "ONE_DAY" -> 86400;
-            default -> 0;
-        };
+        long seconds = Candle.nominalSeconds(bar.timeFrame());
         Instant start = bar.bucketStartTime();
         if (seconds == 0 || start.getNano() != 0 || Math.floorMod(start.getEpochSecond(), seconds) != 0) return false;
         Instant nominalEnd = start.plusSeconds(seconds);

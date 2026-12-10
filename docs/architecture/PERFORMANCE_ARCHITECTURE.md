@@ -1,5 +1,19 @@
 # Performance architecture
 
+## Adversarial review measurements
+
+The combined opt-in Maven run used Java 21.0.9 HotSpot on Windows and an Intel i7-1355U. It used the existing warmups and workloads described below. Prepared price, combined price and Greeks, and IV had 9.76M, 2.90M, and 620k operations/s respectively. Single-IV group p50/p99 was 204/371 µs over 128 inversions. Thread allocation was 0.02, 248.02 and 344.06 bytes/op respectively. The previous release reported 640k IV/s and 304.06 bytes/op. These single-run figures do not establish a throughput trend.
+
+| Workload | Operations/s | p50 / p95 / p99 / p99.9 (µs) | Bytes/op |
+| --- | ---: | ---: | ---: |
+| 60-bar completed window | 5,526 | 162 / 321 / 809 / 2,558 | 20,536 |
+| 10-strike surface | 14,572 | 45 / 66 / 217 / 754 | 16,182 |
+| 100-strike surface | 2,394 | 390 / 742 / 1,548 / 9,000 | 158,368 |
+
+The 60-bar and 100-strike fixtures measured lower throughput and more allocation than the Prompt 7 figures below. The new checks retain additional revision and solver lineage. Isolated reruns varied, so the measurements do not identify the cause or magnitude of a sustained service regression.
+
+The final isolated Kafka fixture submitted 2,000 ticks at 999.6/s. It committed all 4,000 shard dispositions at 759.4/s, including 1,742 outside bounded quote history. Visibility p50/p95/p99 was 2.96/3.37/3.42 s. A preceding successful fixture at 993.5 submitted ticks/s measured 114.6 dispositions/s and 33.11 s p99. Each tick fans out to two shards, and completed observation throughput is half the disposition rate. Neither run sustained the arrival rate. Stage-level CPU attribution, production throughput, broker interruption, and the full latency targets remain unverified.
+
 ## Prompt 7 bounded calculation harness
 
 Run `mvn -o -Dtest=PointInTimeVolatilityTest,PointInTimeSurfaceTest -Ds2.batch3.benchmark=true test`. The harness warms each of three workloads for 1,500 calls, samples 2,000 calls on one HotSpot thread and measures thread allocation. The realized test includes slot indexing and revision selection for 60 completed bars. The surface tests construct and diagnose slices at 10 and 100 strikes from precomputed quote valuations. They exclude IV inversion and downstream scheduling.

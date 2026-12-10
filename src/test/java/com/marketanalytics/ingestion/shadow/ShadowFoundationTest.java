@@ -138,6 +138,20 @@ class ShadowFoundationTest {
     }
 
     @Test
+    void correctionCannotPredateTheCandleItRevises() throws IOException {
+        var original = fixture("frozen-candle.json").put("generatedAt", NOW.minusSeconds(12).toString());
+        var revised = original.deepCopy().put("generatedAt", NOW.minusSeconds(30).toString());
+        var input = new MbdcObservationDecoder.Input(CORRECTED, 0, 1, CALL.toString(), NOW.toEpochMilli());
+        var decoder = new MbdcObservationDecoder(JSON, references());
+        UUID correction = UUID.randomUUID();
+        assertThat(decoder.decode(input, envelope("CANDLE_CORRECTED", original, revised, 2, correction), NOW)
+                .disposition().reason()).isEqualTo(Reason.MALFORMED);
+        revised.put("generatedAt", NOW.minusSeconds(6).toString());
+        assertThat(decoder.decode(input, envelope("CANDLE_CORRECTED", original, revised, 2, correction), NOW)
+                .observation().quality().reason()).isEqualTo(Reason.ACCEPTED);
+    }
+
+    @Test
     void alignmentRejectsStaleInputsAndSkewAndRespectsKnownCut() throws IOException {
         var decoder = new MbdcObservationDecoder(JSON, references());
         var root = fixture("frozen-normalized-tick.json");

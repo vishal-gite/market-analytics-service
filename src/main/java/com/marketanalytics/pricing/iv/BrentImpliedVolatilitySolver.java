@@ -16,6 +16,8 @@ import static com.marketanalytics.pricing.iv.SolverConvergenceStatus.*;
 public class BrentImpliedVolatilitySolver {
 
     private static final double VOL_TOLERANCE = 1e-12;
+    private static final double NUMERICAL_VOL_RADIUS = 1e-7;
+    private static final double MARKET_VOL_RADIUS = .05;
     private final int maxIterations;
     private final double priceTolerance;
     private final double volMin;
@@ -91,7 +93,12 @@ public class BrentImpliedVolatilitySolver {
             return failure(OUT_OF_NO_ARBITRAGE_BOUNDS);
         }
         if (targetPrice == model.upper()) return failure(UPPER_LIMIT);
-        if (targetPrice == model.lower()) return result(0.0, ZERO_VOL_LIMIT, 0, 0, targetPrice);
+        if (targetPrice == model.lower()) {
+            if (tickSize > 0 && !covers(model, 0, MARKET_VOL_RADIUS, targetPrice, .5 * tickSize)) {
+                return result(null, UNIDENTIFIABLE, 0, 0, targetPrice);
+            }
+            return result(0.0, ZERO_VOL_LIMIT, 0, 0, targetPrice);
+        }
         double low = volMin, high = volMax;
         double fLow = model.price(low) - targetPrice;
         double fHigh = model.price(high) - targetPrice;
@@ -140,7 +147,7 @@ public class BrentImpliedVolatilitySolver {
             }
 
             double fs = model.price(s) - targetPrice;
-            if (resolved(model, targetPrice, s, fs) || fs == 0) {
+            if (resolved(model, targetPrice, s, fs)) {
                 return calibrated(model, s, iteration, fs, targetPrice, tickSize);
             }
             if (!Double.isFinite(fs)) {
@@ -166,9 +173,11 @@ public class BrentImpliedVolatilitySolver {
     }
 
     private boolean resolved(BlackScholesFormula.Prepared model, double target, double vol, double residual) {
-        return Math.abs(residual) <= priceTolerance
-                && Math.abs(residual) <= 1e-7 * model.vega(vol)
-                && (residual == 0 || Math.abs(residual) <= 1e-7 * Math.min(target - model.lower(), model.upper() - target));
+        double error = Math.abs(residual);
+        // A narrow local prediction stops the search. Acceptance still verifies the full inverse interval.
+        return error == 0 || error <= priceTolerance
+                && error <= .25 * NUMERICAL_VOL_RADIUS * model.vega(vol)
+                && error <= .25 * NUMERICAL_VOL_RADIUS * Math.min(target - model.lower(), model.upper() - target);
     }
 
     private ImpliedVolatilityResult calibrated(BlackScholesFormula.Prepared model, double vol, int iterations,
@@ -176,10 +185,22 @@ public class BrentImpliedVolatilitySolver {
         double vega = model.vega(vol);
         double numericalWidth = Math.ulp(target) / vega;
         double quoteWidth = (.5 * tickSize) / vega;
-        boolean identified = vega > 0 && numericalWidth <= 1e-7 && quoteWidth <= .05;
+        boolean identified = vega > 0 && Double.isFinite(vega) && numericalWidth <= NUMERICAL_VOL_RADIUS
+                && covers(model, vol, NUMERICAL_VOL_RADIUS, target, Math.ulp(target))
+                && (tickSize == 0 || covers(model, vol, MARKET_VOL_RADIUS, target, .5 * tickSize));
         return new ImpliedVolatilityResult(identified ? vol : null,
                 identified ? CONVERGED : UNIDENTIFIABLE, iterations, residual, target, target + residual,
-                volMin, volMax, vega, tickSize > 0 && Double.isFinite(quoteWidth) ? quoteWidth : null);
+                volMin, volMax, Double.isFinite(vega) ? vega : null,
+                tickSize > 0 && Double.isFinite(quoteWidth) ? quoteWidth : null);
+    }
+
+    private static boolean covers(BlackScholesFormula.Prepared model, double vol, double radius,
+                                  double target, double premiumError) {
+        double below = vol - radius;
+        double upperPremium = target + premiumError;
+        if (upperPremium >= model.upper() || model.price(vol + radius) < upperPremium) return false;
+        // With zero in the interval, premiums below the deterministic floor add no feasible roots.
+        return below <= 0 || model.price(below) <= target - premiumError;
     }
 
     private ImpliedVolatilityResult result(Double vol, SolverConvergenceStatus status, int iterations,

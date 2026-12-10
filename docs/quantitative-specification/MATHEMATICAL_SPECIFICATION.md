@@ -2,6 +2,12 @@
 
 ## Batch 3 executable conventions
 
+For narrow width `w = sigma × sqrt(T)`, the European kernel evaluates the central CDF interval through the normal density integral. With `z = -abs(log(F/K))/w`, the interval is `w × phi(z) × (1 + (z²−1)w²/24)` for `w < 10^-4` and `abs(z) <= 8`. This keeps the extrinsic value representable when the two CDF evaluations would lose their difference. The ordinary tail formulas continue outside that domain.
+
+IV conditioning checks whether repricing brackets the required premium interval within the configured numerical or market volatility radius. The local `halfTick / Vega` field remains a linearized diagnostic. A valid exact quote or mathematical limit can be unidentifiable after market tick uncertainty is applied.
+
+Final shortened intraday slots retain the unannualized squared-return sum, with an explicit incompatible-period status for fixed-frequency annualized estimates. The caller supplies a calendar-derived schedule and a single instrument binding. Equal correction sequence requires identical correction identity and lineage. Daily Yang–Zhang requires successive verified sessions and their previous close.
+
 M17–M22 reuse the existing estimators with finite OHLC checks and exact zero variance. Close-to-close requires at least two true adjacent close returns. Parkinson, Garman–Klass and Rogers–Satchell use all accepted window OHLC bars. Yang–Zhang uses successive verified daily sessions and one additional prior close. Intraday realized variance in the explicit window is the unannualized sum of squared adjacent close returns and carries its coverage window. The caller supplies frequency and annualization. Range and daily estimators retain their individual statistical assumptions.
 
 For M23, prior samples use an exact contract/model/premium/reference/version cohort, a strict prior event-time cutoff and a knowledge cutoff. Percentile ties use midpoint rank and a flat sample has no IV rank. Volatility and variance comparisons require a common explicit horizon and convention. M24 uses OTM observed legs, total variance on forward log-moneyness, and bracketed Delta interpolation for RR25/BF25. M25 diagnostic checks are finite-grid checks. Calendar interpolation requires compatible slices at one market cut, and extrapolation is unavailable. SVI fitting remains conditional. M26 supports explicitly identified observed India VIX; official replication requires verified methodology and missing market inputs. M27 forecasting remains Service 4 work.

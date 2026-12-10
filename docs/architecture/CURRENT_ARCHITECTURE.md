@@ -1,5 +1,7 @@
 # Current Service 2 architecture
 
+The reviewed point-in-time path retains the caller's selection cut through valuation, surface nodes and IV history. Same-date futures need exact maturity evidence to enter Black-76. Legacy lookback returns require contiguous minute bars. The shadow topic contract retains its existing formats and scope.
+
 Batch 3 provides reusable completed-bar estimators, implied-volatility history comparisons, and descriptive surface construction. The new point-in-time interfaces accept caller-owned histories and explicit coverage and knowledge evidence. Existing live serving remains the authority. [Calculation boundary](LOW_LEVEL_DESIGN.md#batch-3-point-in-time-calculations)
 
 Batch 2 uses a shared pure numerical kernel for BSM, Black-76, IV trials and the eight-Greek vector. The existing serving path keeps its public authority and legacy Greek units. The new aligned-history adapter is callable independently with explicit reference evidence. [Current numerical boundary](LOW_LEVEL_DESIGN.md#current-batch-2-numerical-boundary)

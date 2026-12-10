@@ -3,6 +3,7 @@
 Run: python verification/batch2_oracle.py
 """
 from decimal import Decimal as D, getcontext
+from math import inf, nextafter
 
 getcontext().prec = 55
 INV_ROOT_2PI = D("0.3989422804014326779399460599343818684758586311649346577")
@@ -63,6 +64,11 @@ def main():
                 return price(x, t, r, v, D(100), D(".032"), sign, fixed)
             print("fixed_forward", fixed, "side", sign,
                   " ".join(format(n, ".12f") for n in sensitivities(variant, D(101), D(".4"), D("-.01"), D(".24"))))
+    for sign in (1, -1):
+        print("adjacent-coordinate premium", sign,
+              price(D(100), D(1), D(0), D(1e-16), D(nextafter(100., inf)), sign=sign))
+    for sigma in (D("3.95"), D(4), D("4.05")):
+        print("nonlinear IV test premium", sigma, price(D(1), D(1), D(0), sigma, D(1), fixed_forward=True))
 
 
 if __name__ == "__main__":

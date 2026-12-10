@@ -48,10 +48,14 @@ public final class AlignedOptionValuation {
     }
     public record Calibration(BigDecimal observedPremium, ImpliedVolatilityResult inversion,
                               BlackScholesFormula.Valuation marketCalibratedReprice) {}
-    public record Result(Reason inputQuality, String formulaVersion, Instant valuationTime,
+    public record Result(Reason inputQuality, String formulaVersion, Instant valuationTime, Instant knowledgeCut,
                          CanonicalObservation option, CanonicalObservation context, Terms terms,
                          BlackScholesFormula.Input input, Map<PremiumSource, Calibration> calibrations,
-                         Volatility independentVolatility, BlackScholesFormula.Valuation independentValuation) {}
+                         Volatility independentVolatility, BlackScholesFormula.Valuation independentValuation) {
+        public Result {
+            calibrations = Map.copyOf(calibrations);
+        }
+    }
 
     private final BrentImpliedVolatilitySolver solver;
 
@@ -62,35 +66,44 @@ public final class AlignedOptionValuation {
     public Result calculate(ShardHistory options, UUID optionId, ShardHistory contexts, UUID contextId,
                             PricingModelType model, Instant valuationTime, Instant knowledgeCut,
                             Terms terms, Policy policy, Volatility independent) {
+        if (valuationTime == null || knowledgeCut == null || knowledgeCut.isBefore(valuationTime)) {
+            return unavailable(Reason.CLOCK_UNVERIFIED, valuationTime, knowledgeCut, null, null, terms);
+        }
         var option = options.select(optionId, valuationTime, knowledgeCut, policy.maxOptionAge());
         var context = contexts.select(contextId, valuationTime, knowledgeCut, policy.maxContextAge());
         var aligned = ShardHistory.alignOption(option, context, policy.maxSkew());
         var a = option.observation();
         var b = context.observation();
         if (aligned.reason() != Reason.ACCEPTED) {
-            return unavailable(aligned.reason(), valuationTime, a, b, terms);
+            return unavailable(aligned.reason(), valuationTime, knowledgeCut, a, b, terms);
         }
         if (!validTerms(terms, a, knowledgeCut)) {
-            return unavailable(Reason.MISSING_REFERENCE, valuationTime, a, b, terms);
+            return unavailable(Reason.MISSING_REFERENCE, valuationTime, knowledgeCut, a, b, terms);
         }
         if (independent != null && !trustedVolatility(independent, a, valuationTime, knowledgeCut)) {
-            return unavailable(Reason.MISSING_REFERENCE, valuationTime, a, b, terms);
+            return unavailable(Reason.MISSING_REFERENCE, valuationTime, knowledgeCut, a, b, terms);
         }
         if (!valuationTime.isBefore(terms.expiry())) {
-            return unavailable(Reason.EXPIRED, valuationTime, a, b, terms);
+            return unavailable(Reason.EXPIRED, valuationTime, knowledgeCut, a, b, terms);
         }
         if (model == null || b.instrument().product() != (model == PricingModelType.BLACK_76 ? Product.FUTURE : Product.SPOT)
                 || !(a.body() instanceof Quote quote) || !(b.body() instanceof Quote coordinate)
                 || !positive(coordinate.lastPrice())) {
-            return unavailable(Reason.INVALID_MARKET_VALUE, valuationTime, a, b, terms);
+            return unavailable(Reason.INVALID_MARKET_VALUE, valuationTime, knowledgeCut, a, b, terms);
         }
         if (model == PricingModelType.BLACK_76) {
+            if (b.quality().effectiveExpiry() == null) {
+                return unavailable(Reason.MISSING_REFERENCE, valuationTime, knowledgeCut, a, b, terms);
+            }
+            if (!terms.expiry().equals(b.quality().effectiveExpiry())) {
+                return unavailable(Reason.IDENTITY_CONFLICT, valuationTime, knowledgeCut, a, b, terms);
+            }
             Instant traded = b.clocks().lastTradeAt();
             if (traded == null || traded.isAfter(b.clocks().marketAt())) {
-                return unavailable(Reason.CLOCK_UNVERIFIED, valuationTime, a, b, terms);
+                return unavailable(Reason.CLOCK_UNVERIFIED, valuationTime, knowledgeCut, a, b, terms);
             }
             if (Duration.between(traded, valuationTime).compareTo(policy.maxContextAge()) > 0) {
-                return unavailable(Reason.STALE_INPUT, valuationTime, a, b, terms);
+                return unavailable(Reason.STALE_INPUT, valuationTime, knowledgeCut, a, b, terms);
             }
         }
 
@@ -106,7 +119,7 @@ public final class AlignedOptionValuation {
             prepared = BlackScholesFormula.prepare(input);
             independentValue = independent == null ? null : prepared.evaluate(independent.value());
         } catch (IllegalArgumentException | ArithmeticException failure) {
-            return unavailable(Reason.INVALID_MARKET_VALUE, valuationTime, a, b, terms);
+            return unavailable(Reason.INVALID_MARKET_VALUE, valuationTime, knowledgeCut, a, b, terms);
         }
         var calibrations = new EnumMap<PremiumSource, Calibration>(PremiumSource.class);
         var byPrice = new HashMap<BigDecimal, Calibration>();
@@ -117,8 +130,8 @@ public final class AlignedOptionValuation {
                     return new Calibration(price, solved, solved.isSuccess()
                             ? prepared.evaluate(solved.impliedVolatility()) : null);
                 })));
-        return new Result(Reason.ACCEPTED, BlackScholesFormula.VERSION, valuationTime, a, b, terms,
-                input, Map.copyOf(calibrations), independent, independentValue);
+        return new Result(Reason.ACCEPTED, BlackScholesFormula.VERSION, valuationTime, knowledgeCut, a, b, terms,
+                input, calibrations, independent, independentValue);
     }
 
     private static Map<PremiumSource, BigDecimal> premiums(CanonicalObservation observation, Quote quote,
@@ -186,8 +199,9 @@ public final class AlignedOptionValuation {
     private static boolean named(String value) { return value != null && !value.isBlank(); }
     private static boolean positive(BigDecimal value) { return value != null && value.signum() > 0; }
 
-    private static Result unavailable(Reason reason, Instant time, CanonicalObservation option,
+    private static Result unavailable(Reason reason, Instant time, Instant knowledgeCut, CanonicalObservation option,
                                       CanonicalObservation context, Terms terms) {
-        return new Result(reason, BlackScholesFormula.VERSION, time, option, context, terms, null, Map.of(), null, null);
+        return new Result(reason, BlackScholesFormula.VERSION, time, knowledgeCut, option, context, terms,
+                null, Map.of(), null, null);
     }
 }

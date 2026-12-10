@@ -180,10 +180,10 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
                     throw new RetainedInputGap();
                 }
             }
-            if (committed.isEmpty() && settings.bootstrapFromEarliest()) {
+            if (committed.isEmpty()) {
                 if (ends.entrySet().stream().anyMatch(end -> topics.all().contains(end.getKey().topic())
                         && end.getValue().offset() != 0)) {
-                    throw new IllegalStateException("Cannot bootstrap an epoch with prior output and missing offsets");
+                    throw new RetainedInputGap();
                 }
             }
             if (!committed.isEmpty()) {

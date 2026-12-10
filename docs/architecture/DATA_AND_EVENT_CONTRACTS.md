@@ -1,5 +1,9 @@
 # Data and event contracts
 
+Caller-owned valuation results retain their original knowledge cut. IV history and surface observations carry that cut as availability evidence. Surface composition requires the exact same declared cut, expiry, model, and source within a slice, plus compatible venue and carry reference families across expiries. Parity uses matched venue, segment, expiry and cuts. Observed futures valuation requires an effective expiry instant equal to the option maturity. These checks operate on internal calculation results.
+
+The public legacy volatility snapshot remains a live serving projection. Its regime percentiles reflect bounded in-process arrivals. Its front ATM minus recent RV field remains descriptive across different horizons. Use the point-in-time cohort and matched-horizon APIs for reproducible comparisons.
+
 Prompt 7 keys the private shadow journal by the upstream Java event UUID so one router dedup owner sees a conflicting canonical identity. The routed observation retains the original coordinate and canonical binding. Existing quote-ordering and correction sequence rules remain authoritative after repartitioning; older quotes may now be more visibly outside the bounded history. Progress distinguishes durable receipt from retained shard history. Apply a fresh epoch for the key/fingerprint change. Canonical quality carries the effective expiry instant. Source schema and public analytical topics stay on their existing contracts.
 
 Batch 2's internal result separates observed premiums, repricing against the same calibrated volatility, and independent or assumption-based valuation. The existing legacy theoretical-price field carries the market-calibrated reprice for successful results and can be unavailable in response diagnostics. Failed and zero-limit IVs never enter the existing positive-IV publication path. The v2 publication cutover remains separate.

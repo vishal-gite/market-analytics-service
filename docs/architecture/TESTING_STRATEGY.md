@@ -1,5 +1,9 @@
 # Testing and operational acceptance
 
+The adversarial review checks the shared numerical contract with `EuropeanKernelTest`, the two existing Decimal oracles and the aligned-quote integration test. The latter drives a synthetic canonical quote through actual midpoint inversion, surface admission and IV history. The surface fixture also verifies observed versus interpolated origin at exact coordinates. The flow begins at a caller-owned resolved history. The independent Kafka tests cover the upstream durability, rebalance and restoration boundary.
+
+The review's final combined verification discovered 165 tests, passed all 157 executed tests, and skipped the eight existing isolated PostgreSQL and live MBDC tests. The three isolated Kafka tests ran. The load fixture verified `RETAINED_INPUT_GAP` for both a retained-start gap and lost group positions with prior epoch output. The two-instance fixture verified committed visibility and reassignment restoration. Hard process kill, direct fencing injection and interruption of the shared broker remain unverified.
+
 Prompt 7 release verification uses `mvn -o -Ds2.shadow.kafka-test=true -Ds2.shadow.load-test=true -Ds2.batch2.benchmark=true -Ds2.batch3.benchmark=true verify`. The isolated Kafka cases use synthetic fixtures and a private test broker. The [validation standard](../quantitative-specification/NUMERICAL_VALIDATION_STANDARD.md) includes the estimator oracle and edge checks.
 
 Final result was 156 discovered, 148 executed and passed, zero failures or errors, and eight existing database/live-source opt-in skips. Synthetic fixtures verified cross-partition source UUID conflicts, current state restoration, committed visibility and the retained-input gap. Broker interruption, hard process kill and shared-broker fencing remain unverified.

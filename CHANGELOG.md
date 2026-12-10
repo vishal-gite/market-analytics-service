@@ -1,5 +1,12 @@
 # Changelog
 
+## Prompt 6 and 7 adversarial review
+
+- Preserve narrow near-ATM premiums and distinguish local Vega from nonlinear inverse price uncertainty.
+- Carry the selection knowledge cut through parity, IV history and surfaces. Require exact reference maturity for observed Black-76 futures.
+- Keep mixed-duration realized variance separate from annualized estimates and check correction lineage before calculating.
+- Gate surface interpolation on compatible evidence and reject shadow restart after complete position loss with prior output.
+
 ## Batch 3 volatility and Prompt 7 remediation
 
 - Add bounded point-in-time statistical windows, IV cohorts and descriptive surface construction.

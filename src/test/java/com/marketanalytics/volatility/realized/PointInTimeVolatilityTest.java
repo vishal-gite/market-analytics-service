@@ -60,6 +60,41 @@ class PointInTimeVolatilityTest {
         assertEquals(revised, service.calculate(later, both));
     }
 
+    @Test
+    void shortSessionBucketKeepsUnannualizedVarianceWithoutAnnualizingMixedPeriods() {
+        var rows = List.of(intraday(0, 100), intraday(1, 100),
+                bar(2, START.plusSeconds(120), START.plusSeconds(155), "ONE_MINUTE", 100, 102, 100, 102));
+        var result = service.calculate(request(rows, Basis.ADJACENT_INTRADAY, START.plusSeconds(200)), rows);
+        assertEquals(Status.INCOMPATIBLE_PERIODS, result.status());
+        assertNull(result.closeToClose());
+        assertNull(result.parkinson());
+        assertEquals(Math.pow(Math.log(1.02), 2), result.intradayRealizedVariance(), 1e-17);
+        var malformed = List.of(bar(0, START, START.plusSeconds(30), "ONE_MINUTE", 100, 100, 100, 100),
+                bar(1, START.plusSeconds(30), START.plusSeconds(90), "ONE_MINUTE", 100, 100, 100, 100));
+        assertThrows(IllegalArgumentException.class,
+                () -> request(malformed, Basis.ADJACENT_INTRADAY, START.plusSeconds(100)));
+    }
+
+    @Test
+    void equalSequenceCorrectionsWithDifferentLineageAreConflicts() {
+        var rows = List.of(intraday(0, 100), intraday(1, 100), intraday(2, 100));
+        var cut = request(rows, Basis.ADJACENT_INTRADAY, START.plusSeconds(300));
+        var original = (Candle) rows.get(1).body();
+        var at = START.plusSeconds(250);
+        var first = observation(new Correction(new UUID(0, 11), 2, at, "fixture", original, original),
+                original.bucketEndTime(), at, 30);
+        var replay = observation(first.body(), original.bucketEndTime(), at, 31);
+        var second = observation(new Correction(new UUID(0, 12), 2, at, "fixture", original, original),
+                original.bucketEndTime(), at, 32);
+        var input = new ArrayList<>(rows);
+        input.addAll(List.of(first, replay));
+        assertEquals(Status.COMPLETE, service.calculate(cut, input).status());
+        input.add(second);
+        assertEquals(Status.CONFLICTING_REVISIONS, service.calculate(cut, input).status());
+        Collections.reverse(input);
+        assertEquals(Status.CONFLICTING_REVISIONS, service.calculate(cut, input).status());
+    }
+
     static Request request(List<CanonicalObservation> bars, Basis basis, Instant known) {
         var expected = new ArrayList<Slot>();
         for (var bar : bars) {
@@ -83,7 +118,7 @@ class PointInTimeVolatilityTest {
 
     private static CanonicalObservation intraday(int index, int price) {
         Instant start = START.plusSeconds(index * 60L);
-        return bar(index, start, start.plusSeconds(index == 2 ? 35 : 60), "ONE_MINUTE", price, price, price, price);
+        return bar(index, start, start.plusSeconds(60), "ONE_MINUTE", price, price, price, price);
     }
 
     private static CanonicalObservation daily(int index, int o, int h, int l, int c) {

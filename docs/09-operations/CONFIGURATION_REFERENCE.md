@@ -2,6 +2,8 @@
 
 Prompt 7 requires a fresh opt-in shadow epoch due to the journal partition-key change. On resumed epochs, startup rejects committed positions outside retained starts/ends, nonempty input partitions without positions, and missing expected changelog topics. Automatic reset remains disabled for resume. Topic recreation with indistinguishable positions and compacted-history completeness require separate durable deployment evidence. See the [review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3).
 
+An empty offset group with prior epoch output now reports `RETAINED_INPUT_GAP` in either bootstrap mode. Check the offset and topic history before authorizing a fresh replay epoch.
+
 For Prompt 5.1, start a new shadow epoch to change the dedup clock. Startup compares committed offsets with retained beginnings. Any existing committed offsets force reset policy `none` even if the bootstrap flag is true. A new group with prior output coordinates is rejected. Initial bootstrap can only observe the retained source range. Keep the original required range externally if it must be audited. Idle or newly added partitions without offsets on resume require an explicit operator-approved recovery plan. [Review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review)
 
 ## Batch 1 shadow operations

@@ -49,6 +49,29 @@ class EuropeanKernelTest {
     }
 
     @Test
+    void localVegaUnderstatesTheHalfTickInverseIntervalNearTheUpperLimit() {
+        var input = new Input(BLACK_76, true, 1, 1, 1, 0, 0);
+        double premium = .9544997361036415856;
+        var mathematical = SOLVER.solve(input, premium);
+        assertEquals(4, mathematical.impliedVolatility(), 1e-8);
+        var market = SOLVER.solve(input, premium, .00533);
+        assertTrue(market.halfTickVolatilityUncertainty() < .05);
+        assertEquals(UNIDENTIFIABLE, market.status());
+        assertNull(market.impliedVolatility());
+        assertEquals(CONVERGED, SOLVER.solve(input, premium, .00520).status());
+    }
+
+    @Test
+    void adjacentCoordinatesAndTinyTotalVolatilityRetainExtrinsicValue() {
+        for (var mode : values()) {
+            var input = new Input(mode, true, 100, Math.nextUp(100.0), 1, 0, 0);
+            assertEquals(3.499830834789947e-16, BlackScholesFormula.prepare(input).price(1e-16), 1e-29);
+            var put = new Input(mode, false, 100, input.strike(), 1, 0, 0);
+            assertEquals(1.456083779868100e-14, BlackScholesFormula.prepare(put).price(1e-16), 1e-28);
+        }
+    }
+
+    @Test
     void limitsTailsAndSolverDiagnostics() {
         var atm = new Input(BLACK_76, true, 100, 100, 1, -.02, .5);
         var model = BlackScholesFormula.prepare(atm);

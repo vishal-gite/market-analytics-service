@@ -34,6 +34,11 @@ class PointInTimeSurfaceTest {
         double t = 10.5 / 365;
         assertEquals((.20*.20*7 + .24*.24*14) / (2*365),
                 builder.between(front, back, t, 0, 1e-12).value().variance(), 1e-12);
+        double exactStrike = Math.log1p(.02);
+        assertEquals(PointInTimeSurface.Origin.MARKET_CALIBRATED,
+                builder.between(front, back, front.years(), exactStrike, 1e-12).value().origin());
+        assertEquals(PointInTimeSurface.Origin.INTERPOLATED,
+                builder.between(front, back, front.years(), Math.nextDown(exactStrike), 1e-12).value().origin());
         assertNull(builder.between(front, back, t, .8, 1e-12).value());
         var reversed = builder.build(back.cut(), slice(14, .10), 1e-9);
         assertTrue(builder.between(front, reversed, t, 0, 1e-12).flags().contains(PointInTimeSurface.Flag.CALENDAR));
@@ -46,6 +51,10 @@ class PointInTimeSurfaceTest {
         var slice = builder.build(cut(EXPIRY), bad, 1e-9);
         assertTrue(slice.flags().contains(PointInTimeSurface.Flag.STRIKE_MONOTONICITY));
         assertTrue(slice.flags().contains(PointInTimeSurface.Flag.PARITY));
+        assertNull(slice.atm());
+        assertFalse(slice.observations().isEmpty());
+        var back = builder.build(cut(NOW.plusSeconds(14 * 86400)), slice(14, .24), 1e-9);
+        assertNull(builder.between(slice, back, 10.5 / 365, 0, 1e-12).value());
         bad.add(result(7, 102, true, .20, 15.0));
         assertTrue(builder.build(cut(EXPIRY), bad, 1e-9).flags().contains(PointInTimeSurface.Flag.CONFLICTING_STRIKE));
     }
@@ -66,7 +75,7 @@ class PointInTimeSurfaceTest {
     private static AlignedOptionValuation.Result book(AlignedOptionValuation.Result result, String bid, String ask) {
         var unavailable = new ImpliedVolatilityResult(null, SolverConvergenceStatus.UNAVAILABLE, 0, null);
         return new AlignedOptionValuation.Result(result.inputQuality(), result.formulaVersion(), result.valuationTime(),
-                result.option(), result.context(), result.terms(), result.input(), Map.of(
+                result.knowledgeCut(), result.option(), result.context(), result.terms(), result.input(), Map.of(
                         PremiumSource.BID, new AlignedOptionValuation.Calibration(new BigDecimal(bid), unavailable, null),
                         PremiumSource.ASK, new AlignedOptionValuation.Calibration(new BigDecimal(ask), unavailable, null)),
                 null, null);
@@ -87,6 +96,18 @@ class PointInTimeSurfaceTest {
         assertEquals(2, value.samples());
         assertNull(value.rank());
         assertEquals(.5, value.percentile());
+    }
+
+    @Test
+    void aLaterKnowledgeCutCannotBeRelabeledAsAnEarlierSurfaceOrIvSample() {
+        var base = result(7, 98, false, .20, null);
+        var revisedCut = new AlignedOptionValuation.Result(base.inputQuality(), base.formulaVersion(),
+                base.valuationTime(), NOW.plusSeconds(10), base.option(), base.context(), base.terms(),
+                base.input(), base.calibrations(), null, null);
+        var earlierSlice = builder.build(cut(EXPIRY), List.of(revisedCut), 1e-9);
+        assertTrue(earlierSlice.observations().isEmpty());
+        assertTrue(earlierSlice.flags().contains(PointInTimeSurface.Flag.INELIGIBLE_INPUT));
+        assertEquals(NOW.plusSeconds(10), PointInTimeIvHistory.observations(revisedCut).getFirst().knownAt());
     }
 
     private static PointInTimeSurface.Cut cut(Instant expiry) {
@@ -128,7 +149,7 @@ class PointInTimeSurfaceTest {
         double premium = override == null ? priced.price() : override;
         var calibration = new AlignedOptionValuation.Calibration(BigDecimal.valueOf(premium),
                 new ImpliedVolatilityResult(vol, SolverConvergenceStatus.CONVERGED, 5, 0.0), priced);
-        return new AlignedOptionValuation.Result(Reason.ACCEPTED, BlackScholesFormula.VERSION, NOW, option, future,
+        return new AlignedOptionValuation.Result(Reason.ACCEPTED, BlackScholesFormula.VERSION, NOW, NOW, option, future,
                 new AlignedOptionValuation.Terms(optionId, "spec", "g", expiry, NOW, .03, 0, "rate", "yield"),
                 input, Map.of(PremiumSource.MID, calibration), null, null);
     }

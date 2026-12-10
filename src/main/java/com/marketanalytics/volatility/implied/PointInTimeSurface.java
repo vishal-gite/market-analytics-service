@@ -1,6 +1,7 @@
 package com.marketanalytics.volatility.implied;
 
 import com.marketanalytics.pricing.blackscholes.BlackScholesFormula;
+import com.marketanalytics.pricing.iv.ImpliedVolatilityResult;
 import com.marketanalytics.pricing.model.PricingModelType;
 import com.marketanalytics.pricing.service.AlignedOptionValuation;
 import com.marketanalytics.pricing.service.AlignedOptionValuation.PremiumSource;
@@ -16,7 +17,7 @@ import java.util.UUID;
 
 /** Published nowhere by default. Builds a descriptive slice at one explicit analytical cut. */
 public final class PointInTimeSurface {
-    public static final String VERSION = "observed-slices-v1";
+    public static final String VERSION = "observed-slices-v2";
     public enum Flag { INSUFFICIENT_COVERAGE, INELIGIBLE_INPUT, CONFLICTING_STRIKE, PRICE_BOUNDS,
                        PARITY, STRIKE_MONOTONICITY, BUTTERFLY, CALENDAR }
     public enum Origin { MARKET_CALIBRATED, INTERPOLATED }
@@ -35,10 +36,12 @@ public final class PointInTimeSurface {
 
     public record Node(UUID contract, UUID observation, boolean call, double strike, double logMoneyness,
                        double years, double iv, double totalVariance, Double delta, double premium,
-                       Instant observedAt, Instant availableAt, String formulaVersion) {}
+                       Instant observedAt, Instant availableAt, String formulaVersion, ImpliedVolatilityResult inversion) {}
     public record Value(double volatility, double variance, Origin origin) {}
     public record Interval(Value value, List<Flag> flags) {}
-    public record Slice(String version, Cut cut, Double forward, Double years, List<Node> observations,
+    public record MarketConvention(String exchange, String segment, String rateReference, String yieldReference,
+                                   UUID spotObservation) {}
+    public record Slice(String version, Cut cut, Double forward, Double years, MarketConvention convention, List<Node> observations,
                         List<Node> smile, Value atm, Double riskReversal25, Double butterfly25, List<Flag> flags) {}
 
     public Slice build(Cut cut, List<AlignedOptionValuation.Result> results, double premiumTolerance) {
@@ -49,9 +52,10 @@ public final class PointInTimeSurface {
         var calls = new TreeMap<Double, Node>();
         var puts = new TreeMap<Double, Node>();
         var prices = new TreeMap<Double, double[]>();
+        var conflictingNodes = new ArrayList<Node>();
         Double forward = null, years = null, rate = null;
         UUID contextId = null;
-        String rateReference = null, yieldReference = null;
+        MarketConvention convention = null;
         for (var result : results) {
             if (!eligible(cut, result)) {
                 flags.add(Flag.INELIGIBLE_INPUT);
@@ -61,21 +65,22 @@ public final class PointInTimeSurface {
             double f = input.model() == PricingModelType.BLACK_76 ? input.underlying()
                     : input.underlying() * Math.exp((input.rate() - input.yield()) * input.time());
             double t = input.time();
+            var binding = result.option().instrument();
+            var nextConvention = new MarketConvention(binding.exchange(), binding.segment(),
+                    result.terms().rateReference(), result.terms().yieldReference(),
+                    input.model() == PricingModelType.BLACK_76 ? null : result.context().id());
             if (!Double.isFinite(f) || f <= 0 || t <= 0 || (forward != null
                     && (Double.compare(f, forward) != 0 || Double.compare(t, years) != 0
                         || Double.compare(rate, input.rate()) != 0 || !contextId.equals(result.context().id())
-                        || !rateReference.equals(result.terms().rateReference())
-                        || !yieldReference.equals(result.terms().yieldReference())))) {
-                // A mixed slice is rejected rather than choosing whichever coordinate came first.
-                return new Slice(VERSION, cut, null, null, List.of(), List.of(), null, null, null,
+                        || !nextConvention.equals(convention)))) {
+                return new Slice(VERSION, cut, null, null, null, List.of(), List.of(), null, null, null,
                         List.of(Flag.INELIGIBLE_INPUT, Flag.INSUFFICIENT_COVERAGE));
             }
             forward = f;
             years = t;
             rate = input.rate();
             contextId = result.context().id();
-            rateReference = result.terms().rateReference();
-            yieldReference = result.terms().yieldReference();
+            convention = nextConvention;
             var calibration = result.calibrations().get(cut.source());
             if (calibration == null) {
                 flags.add(Flag.INELIGIBLE_INPUT);
@@ -97,23 +102,35 @@ public final class PointInTimeSurface {
                 continue;
             }
             double iv = solved.impliedVolatility();
+            double strike = input.strike();
+            double difference = strike - f;
+            double logMoneyness = Math.abs(difference) <= .5 * f
+                    ? Math.log1p(difference / f) : Math.log(strike) - Math.log(f);
             var node = new Node(result.option().instrument().canonicalId(), result.option().id(), input.call(),
-                    input.strike(), Math.log(input.strike()) - Math.log(f), t, iv, iv * iv * t,
+                    strike, logMoneyness, t, iv, iv * iv * t,
                     value.greeks() == null ? null : value.greeks().delta(), premium, result.option().clocks().marketAt(),
-                    later(result.valuationTime(), later(result.terms().knownAt(),
-                            later(result.option().clocks().knownAt(), result.context().clocks().knownAt()))),
-                    result.formulaVersion());
+                    result.knowledgeCut(), result.formulaVersion(), solved);
             if (!Double.isFinite(node.totalVariance())) {
                 flags.add(Flag.INELIGIBLE_INPUT);
                 continue;
             }
             var book = input.call() ? calls : puts;
             var previous = book.putIfAbsent(input.strike(), node);
-            if (previous != null && !previous.equals(node)) flags.add(Flag.CONFLICTING_STRIKE);
+            if (previous != null && !previous.equals(node)) {
+                conflictingNodes.add(node);
+                flags.add(Flag.CONFLICTING_STRIKE);
+            }
         }
+        var observed = new ArrayList<Node>(calls.size() + puts.size() + conflictingNodes.size());
+        observed.addAll(calls.values());
+        observed.addAll(puts.values());
         if (forward == null || flags.contains(Flag.CONFLICTING_STRIKE)) {
             flags.add(Flag.INSUFFICIENT_COVERAGE);
-            return new Slice(VERSION, cut, forward, years, List.of(), List.of(), null, null, null, List.copyOf(flags));
+            observed.addAll(conflictingNodes);
+            observed.sort(Comparator.comparingDouble(Node::strike).thenComparing(Node::call)
+                    .thenComparing(Node::observation).thenComparingDouble(Node::premium).thenComparingDouble(Node::iv));
+            return new Slice(VERSION, cut, forward, years, convention, List.copyOf(observed), List.of(),
+                    null, null, null, List.copyOf(flags));
         }
         diagnostics(prices, forward, Math.exp(-rate * years), premiumTolerance,
                 cut.source() == PremiumSource.MID, flags);
@@ -125,12 +142,12 @@ public final class PointInTimeSurface {
             if (chosen == null && strike == forward) chosen = puts.get(strike);
             if (chosen != null) smile.add(chosen);
         }
-        Value atm = valueAt(smile, 0, years);
+        boolean usable = flags.stream().noneMatch(PointInTimeSurface::invalidForInterpolation);
+        Value atm = usable ? valueAt(smile, 0, years) : null;
         if (smile.size() < 3 || atm == null) flags.add(Flag.INSUFFICIENT_COVERAGE);
-        Double call25 = atDelta(calls.values(), .25), put25 = atDelta(puts.values(), -.25);
-        var observed = new ArrayList<>(calls.values());
-        observed.addAll(puts.values());
-        return new Slice(VERSION, cut, forward, years, List.copyOf(observed), List.copyOf(smile), atm,
+        Double call25 = usable ? atDelta(calls.values(), .25) : null;
+        Double put25 = usable ? atDelta(puts.values(), -.25) : null;
+        return new Slice(VERSION, cut, forward, years, convention, List.copyOf(observed), List.copyOf(smile), atm,
                 call25 == null || put25 == null ? null : call25 - put25,
                 call25 == null || put25 == null || atm == null ? null : (call25 + put25) / 2 - atm.volatility(),
                 List.copyOf(flags));
@@ -141,14 +158,21 @@ public final class PointInTimeSurface {
         if (!a.underlying().equals(b.underlying()) || !a.marketAt().equals(b.marketAt())
                 || !a.knownAt().equals(b.knownAt()) || !a.generation().equals(b.generation())
                 || a.model() != b.model() || a.source() != b.source() || !a.expiry().isBefore(b.expiry())
+                || front.convention() == null || !front.convention().equals(back.convention())
                 || front.years() == null || back.years() == null || !(front.years() < back.years())
                 || years < front.years() || years > back.years() || !Double.isFinite(years)
                 || !Double.isFinite(k) || !Double.isFinite(varianceTolerance) || varianceTolerance < 0) {
             return new Interval(null, List.of(Flag.INSUFFICIENT_COVERAGE));
         }
+        var anomalies = EnumSet.noneOf(Flag.class);
+        front.flags().stream().filter(PointInTimeSurface::invalidForInterpolation).forEach(anomalies::add);
+        back.flags().stream().filter(PointInTimeSurface::invalidForInterpolation).forEach(anomalies::add);
+        if (!anomalies.isEmpty()) return new Interval(null, List.copyOf(anomalies));
         Value left = valueAt(front.smile(), k, front.years()), right = valueAt(back.smile(), k, back.years());
         if (left == null || right == null) return new Interval(null, List.of(Flag.INSUFFICIENT_COVERAGE));
         if (right.variance() + varianceTolerance < left.variance()) return new Interval(null, List.of(Flag.CALENDAR));
+        if (years == front.years()) return new Interval(left, List.of());
+        if (years == back.years()) return new Interval(right, List.of());
         double w = interpolate(front.years(), left.variance(), back.years(), right.variance(), years);
         return new Interval(new Value(Math.sqrt(w / years), w, Origin.INTERPOLATED), List.of());
     }
@@ -159,6 +183,7 @@ public final class PointInTimeSurface {
                 && cut.generation().equals(r.option().quality().referenceGeneration())
                 && BlackScholesFormula.VERSION.equals(r.formulaVersion())
                 && r.input().model() == cut.model() && cut.marketAt().equals(r.valuationTime())
+                && cut.knownAt().equals(r.knowledgeCut())
                 && cut.expiry().equals(r.terms().expiry())
                 && !r.valuationTime().isAfter(cut.knownAt())
                 && !r.terms().knownAt().isAfter(cut.knownAt())
@@ -200,7 +225,7 @@ public final class PointInTimeSurface {
     private static Value valueAt(List<Node> smile, double k, double years) {
         Node prior = null;
         for (Node node : smile) {
-            if (Math.abs(node.logMoneyness() - k) <= 1e-12) {
+            if (node.logMoneyness() == k) {
                 return new Value(node.iv(), node.totalVariance(), Origin.MARKET_CALIBRATED);
             }
             if (node.logMoneyness() > k) {
@@ -214,17 +239,26 @@ public final class PointInTimeSurface {
     }
 
     private static Double atDelta(java.util.Collection<Node> nodes, double target) {
-        var sorted = nodes.stream().filter(n -> n.delta() != null).sorted(Comparator.comparingDouble(Node::delta)).toList();
         Node before = null;
-        for (Node n : sorted) {
-            if (n.delta() == target) return n.iv();
-            if (n.delta() > target) return before == null ? null : interpolate(before.delta(), before.iv(), n.delta(), n.iv(), target);
+        Double value = null;
+        for (Node n : nodes) {
+            if (n.delta() == null) continue;
+            if (before != null && before.delta() <= n.delta()) return null;
+            if (n.delta() == target) value = n.iv();
+            if (before != null && before.delta() > target && n.delta() < target) {
+                value = interpolate(before.delta(), before.iv(), n.delta(), n.iv(), target);
+            }
             before = n;
         }
-        return null;
+        return value;
     }
 
-    private static Instant later(Instant a, Instant b) { return a.isAfter(b) ? a : b; }
+    private static boolean invalidForInterpolation(Flag flag) {
+        return switch (flag) {
+            case CONFLICTING_STRIKE, PRICE_BOUNDS, PARITY, STRIKE_MONOTONICITY, BUTTERFLY, CALENDAR -> true;
+            default -> false;
+        };
+    }
     private static double interpolate(double x, double y, double x2, double y2, double at) {
         return y + (y2 - y) * ((at - x) / (x2 - x));
     }

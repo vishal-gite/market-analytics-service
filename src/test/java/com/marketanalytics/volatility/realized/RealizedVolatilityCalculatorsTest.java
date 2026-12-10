@@ -13,6 +13,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RealizedVolatilityCalculatorsTest {
 
@@ -48,6 +49,25 @@ class RealizedVolatilityCalculatorsTest {
 
         assertNull(calculator.calculate(intradayBars, 252.0));
         assertNotNull(calculator.calculate(dailyBars, 252.0));
+    }
+
+    @Test
+    void legacyFixedHorizonReturnsRequireCompleteAdjacentMinutes() {
+        var service = new RealizedVolatilityService(new LogReturnCalculator(), null, null, null, null, null, null,
+                List.of(5), 252, 375, 200);
+        var date = LocalDate.of(2026, 1, 5);
+        var first = bar("1m", date, "100", "100", "100", "100");
+        service.recordCandleBar("NIFTY", first);
+        service.recordCandleBar("NIFTY", minuteAfter(first, 2, "104"));
+        assertTrue(service.computeHorizonLogReturn("NIFTY", 1).isEmpty());
+        service.recordCandleBar("NIFTY", minuteAfter(first, 1, "102"));
+        assertEquals(Math.log(1.04), service.computeHorizonLogReturn("NIFTY", 2).orElseThrow(), 1e-16);
+    }
+
+    private static OhlcBarObservation minuteAfter(OhlcBarObservation bar, long minutes, String close) {
+        var price = new BigDecimal(close);
+        return new OhlcBarObservation(bar.instrumentToken(), "1m", bar.bucketStartTime().plusSeconds(60 * minutes),
+                bar.bucketEndTime().plusSeconds(60 * minutes), price, price, price, price, 1, true, false);
     }
 
     private static double term(double open, double high, double low, double close, double coefficient) {

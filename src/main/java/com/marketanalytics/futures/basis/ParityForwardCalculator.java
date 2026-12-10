@@ -13,7 +13,7 @@ import java.util.UUID;
 public final class ParityForwardCalculator {
     private ParityForwardCalculator() {}
 
-    public record Band(double lower, double upper, double midpoint, Instant expiry, Instant valuation,
+    public record Band(double lower, double upper, double midpoint, Instant expiry, Instant valuation, Instant knowledgeCut,
                        UUID underlying, UUID callSource, UUID putSource, String referenceGeneration) {}
 
     public static Band calculate(AlignedOptionValuation.Result call, AlignedOptionValuation.Result put,
@@ -25,7 +25,10 @@ public final class ParityForwardCalculator {
         var cOption = call.option();
         var pOption = put.option();
         if (!c.call() || p.call() || c.model() != p.model() || !cOption.instrument().underlyingId().equals(pOption.instrument().underlyingId())
+                || !cOption.instrument().exchange().equals(pOption.instrument().exchange())
+                || !cOption.instrument().segment().equals(pOption.instrument().segment())
                 || !call.valuationTime().equals(put.valuationTime()) || !call.terms().expiry().equals(put.terms().expiry())
+                || !call.knowledgeCut().equals(put.knowledgeCut())
                 || !call.terms().generation().equals(put.terms().generation())
                 || !call.terms().rateReference().equals(put.terms().rateReference())
                 || !call.formulaVersion().equals(put.formulaVersion()) || !call.context().id().equals(put.context().id())
@@ -41,13 +44,13 @@ public final class ParityForwardCalculator {
         double lower = Math.fma(cb.subtract(pa).doubleValue(), growth, c.strike());
         double upper = Math.fma(ca.subtract(pb).doubleValue(), growth, c.strike());
         if (!Double.isFinite(lower) || !Double.isFinite(upper) || lower <= 0 || upper < lower) return null;
-        return new Band(lower, upper, lower + .5 * (upper - lower), call.terms().expiry(), call.valuationTime(),
+        return new Band(lower, upper, lower + .5 * (upper - lower), call.terms().expiry(), call.valuationTime(), call.knowledgeCut(),
                 cOption.instrument().underlyingId(), cOption.id(), pOption.id(), call.terms().generation());
     }
 
     private static boolean eligible(AlignedOptionValuation.Result result, Instant known) {
         return result != null && known != null && result.inputQuality() == Reason.ACCEPTED && result.input() != null
-                && !result.valuationTime().isAfter(known) && !result.terms().knownAt().isAfter(known)
+                && !result.knowledgeCut().isAfter(known) && !result.terms().knownAt().isAfter(known)
                 && !result.option().clocks().knownAt().isAfter(known) && !result.context().clocks().knownAt().isAfter(known);
     }
 

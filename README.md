@@ -1,5 +1,7 @@
 # Market Analytics Service
 
+The adversarial review tightened IV conditioning, futures maturity, calculation cuts, corrected-bar lineage and shadow recovery. Verification and release gates are recorded in the [execution tracker](docs/11-roadmap/EXECUTION_TRACKER.md#adversarial-review-of-prompts-6-and-7).
+
 Batch 3 introduces point-in-time realized-volatility windows, IV-history comparisons and descriptive surface analytics. See the [calculation boundary](docs/architecture/LOW_LEVEL_DESIGN.md#batch-3-point-in-time-calculations) and [review ledger](docs/11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3).
 
 Batch 2 adds the shared European pricing, implied-volatility and eight-Greek numerical core. See the [current calculation boundary](docs/architecture/LOW_LEVEL_DESIGN.md#current-batch-2-numerical-boundary) and [acceptance ledger](docs/11-roadmap/EXECUTION_TRACKER.md#batch-2-numerical-implementation).
@@ -19,7 +21,7 @@ This diagram shows platform responsibilities. It does not imply deployment or ru
 
 | Area | Current baseline | Target design for review |
 | --- | --- | --- |
-| Numerical analytics | BSM, Black-76, Brent IV, five primary Greeks, realized-volatility estimators, descriptive surfaces, futures, chain and depth calculations | Validated boundary/status semantics, eight Greeks, safer price/clock eligibility, attribution and independent numerical acceptance |
+| Numerical analytics | Shared BSM, Black-76, Brent IV and eight Greeks, with five Greek fields in existing publications. Caller-owned point-in-time volatility and surface interfaces alongside legacy analytics. | Coherent live cuts, versioned historical reprocessing, attribution and publication acceptance |
 | Live | Legacy Spring Kafka, token-based resolution and durable work/outbox. Optional canonical Kafka Streams shadow with journal, changelogs and bounded context fan-out. | Cohort qualification, coherent cuts and authority gating |
 | Historical | Legacy token-scoped S1 candle client and volatility kernels | Independently bounded Java workers with revision-pinned reads, effective reference joins and versioned Parquet manifests |
 | Output | Existing `analytics.*` event families, PostgreSQL/TimescaleDB snapshots, Redis latest values and REST | Proposed v2 grouped observations and dataset-ready notifications with reproducible lineage |

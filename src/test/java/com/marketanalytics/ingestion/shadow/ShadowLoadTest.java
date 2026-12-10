@@ -154,6 +154,26 @@ class ShadowLoadTest {
                     assertThat(runtime.health().getDetails()).containsEntry("reason", "RETAINED_INPUT_GAP");
                     assertThat(admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata().get()
                             .get(source).offset()).isEqualTo(count);
+                    String abandonedNamespace = namespace + "-lost";
+                    var abandoned = ShadowTopology.Topics.from(abandonedNamespace, plan.epoch());
+                    broker.addTopics(abandoned.all().stream().map(name -> new NewTopic(name, 2, (short) 1)
+                                    .configs(Map.of("retention.bytes", "134217728", "retention.ms", "3600000",
+                                            "cleanup.policy", "delete")))
+                            .toArray(NewTopic[]::new));
+                    producer.send(new ProducerRecord<>(abandoned.progress(), 0, "prior-output", new byte[]{1}))
+                            .get();
+                    var resumeSettings = new ShadowConfiguration.Settings(settings.bootstrapServers(), abandonedNamespace,
+                            state.resolve("fixture.json"), state.resolve("resume"), false, 2, 32, Duration.ofHours(1),
+                            4_294_967_296L, List.of(TICKS));
+                    var abandonedTopology = new ShadowTopology(JSON, references(), plan, abandoned,
+                            Clock.fixed(NOW, ZoneOffset.UTC), metrics, "load-fixture", 32, Duration.ofHours(1)).build(TICKS);
+                    var resume = new ShadowRuntime(resumeSettings, plan, abandoned, abandonedTopology, metrics);
+                    try {
+                        resume.start();
+                        assertThat(resume.health().getDetails()).containsEntry("reason", "RETAINED_INPUT_GAP");
+                    } finally {
+                        resume.stop();
+                    }
                 }
             } finally {
                 runtime.stop();
