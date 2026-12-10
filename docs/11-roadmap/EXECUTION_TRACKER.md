@@ -1,5 +1,42 @@
 # Execution tracker
 
+## Prompt 9 causal Batch 4 work
+
+Starting QFAE revision `ff19818e0ab6a22d4883cb80839fd6d19b09987b`; frozen MBDC `b71d687e99ec9f610468795cbdced3d20a46358e`. Baseline offline Maven with isolated Kafka and legacy fan-out load discovered 172 tests, passed 160 and skipped 12. The baseline fixture submitted 999.5 ticks/s and completed 486.2 shard dispositions/s with two-shard fan-out and 6.73 s p99 visibility.
+
+Batch 4 is **PARTIALLY IMPLEMENTED**. Final combined Maven verification ran the isolated Kafka cases, the two-shard load test and V7/V8 on PostgreSQL. It discovered 176 tests, passed 165 and skipped 11, with zero failures and errors. All three Python oracle outputs match the starting revision. Batch 5 and production authority cutover have not started.
+
+| Finding | Implementation and supported boundary |
+| --- | --- |
+| IR-15 | CONFIRMED AND FIXED for the retained broker prefix. `BrokerCutAttestor` observes sequential read-committed source, journal, context and shard fences after the declared knowledge cut. It tests visible records beyond the group position, with a bounded shard tail scan for the applied data prefix. `ShadowKafkaRuntimeTest` reached eligible output on real isolated Kafka. Complete venue or provider emission is outside this guarantee. |
+| IR-16 | PARTIALLY FIXED. Manifest quote-driven optional chain refreshes write bounded task-owned dirty slots and retain a later due slot until it is dispatched or coalesced. Configured finalized and corrected intraday candles enqueue affected windows from state and publish separate schema 2 realized volatility revisions. `ShadowFoundationTest` covers both automatic trigger types. Automatic reference or session scheduling and broader correction invalidation remain open. |
+| IR-17 | Both cut processors emit durable lifecycle records. Dispatch registers work even if all captures are absent, allowing a terminal timeout result. Rejected capacity is explicit. |
+| IR-18 | Replayed captures with identical observations preserve the greatest shard position without choosing arbitrary observation conflicts. |
+| IR-19 | PARTIALLY FIXED. V8 records validated same-cut supersession links. The coordinator publishes stronger same-cut repairs with their predecessor. Equal-cut forks and stale projections are rejected independently of retries by the real PostgreSQL fixture. General policy-version precedence and invalidation by a later less-complete revision remain open. |
+| IR-20 | Futures use last-traded time, spot uses its admitted exchange/publication evidence, and maturity spreads additionally require aligned futures trade times. |
+| IR-21 | Realized coverage reports requested and actual matched slots and counts only observed adjacent pairs. Missing windows retain unavailable estimates. |
+| IR-22 | CONFIRMED AND FIXED for coordinated cuts. Canonical sorted JSON and SHA-256 separate cut request, analytical revision, policy content and topic-specific publication identity. The reusable IV history ID still uses Java representation details and has no automatic publication path. |
+| IR-23 | PARTIALLY FIXED. A bounded task-local context cache avoids repeated prior-quote reads. Cut capture seeks newest valid observations. Stage timings are instrumented. Matched runs completed 243.1 and 527.1 tick equivalents/s, respectively. Backlog persisted in both the baseline rate and higher-load fixtures. [Performance](../architecture/PERFORMANCE_ARCHITECTURE.md#prompt-9-controlled-comparison) |
+| IR-24 | Worker scheduling and timeouts remain outside reusable kernels. Realized calculation takes immutable observations and explicit calendar slots, cuts and annualization policy. |
+
+[Causal contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#retained-source-prefix-contract) · [Operational controls](../09-operations/CONFIGURATION_REFERENCE.md#prompt-9-causal-control-and-live-volatility)
+
+IR-08 and IR-10 remain open for automatic IV-history comparison and calendar-backed daily window scheduling. IR-09 and IR-11 have code-level coverage evidence, including actual matched slots. IR-12 preserves local surface availability independent of full-chain completeness. IR-13 retains configurable market IV uncertainty and mandatory tick evidence. IR-14 adds retained data-topic attestation and keeps changelog completeness and shared recovery gates open.
+
+Remaining Batch 4 work includes automatic reference/session dependency invalidation, broader correction scheduling, separately consumable contract-local outputs, coherent cross-expiry IV analytics, consumer eligibility fixtures for all required families, and combined worker/projector capacity evidence. M28 basis change and velocity now use a retained comparable prior cut with both baseline observations attached. Original-source attestation during active reassignment and transaction abort, plus interrupted projection restart, still need isolated end-to-end verification.
+
+| Workstream | Current status and next dependency |
+| --- | --- |
+| B4-A / B4-B — review and source cuts | INTEGRATION VERIFIED for the retained configured Kafka cohort. Attestation of shared recovery and pre-retention history remains outside the isolated evidence. |
+| B4-C — scheduling | PARTIALLY IMPLEMENTED. Quote refresh and retained intraday candle corrections have topology regressions. Reference/session triggers and wider correction lineage remain open. |
+| B4-D — futures | CODE-LEVEL VERIFIED for trade freshness, retained-cut basis change and maturity compatibility. An integrated multi-maturity consumer workload remains open. |
+| B4-E — chain | INTEGRATION VERIFIED for a fenced two-option cohort. Configured-chain PCR, local IV and max pain carry scope restrictions. Cross-expiry volatility coverage remains open. |
+| B4-F — liquidity | IMPLEMENTED within the grouped leg snapshot. Independent liquidity-history integration remains open. |
+| B4-G / B4-H — attribution, scenarios and exposure | CODE-LEVEL VERIFIED for the bounded grouped output and independent attribution oracles. Gross exposure requires attested quantity units and effective contract multipliers. |
+| B4-I — consumer contract | PARTIALLY IMPLEMENTED. Fixtures read `CHAIN_ANALYTICS` and `REALIZED_VOLATILITY`. Additional grouped families and full consumer qualification remain open. |
+| B4-J — projections | INTEGRATION VERIFIED for immutable chains and equal-cut repair in PostgreSQL. Realized output uses committed Kafka as its durable store. End-to-end projection interruption remains unverified. |
+| B4-K / B4-L — verification and performance | Isolated Kafka, PostgreSQL and reference oracles executed. Sustained ingress, combined publication capacity and shared-broker drills remain open. |
+
 ## Batch 4 coordinated shadow milestone
 
 Baseline `fb947d353f87077d88e431835817810ad1b364eb` and frozen MBDC `b71d687e99ec9f610468795cbdced3d20a46358e`. Default baseline Maven verify discovered 165 tests, passed 151 and skipped 14. The original PDF was unavailable. Formula traceability uses the verified reconstruction. Batch 4 is **PARTIALLY IMPLEMENTED**. Batch 5 and production authority cutover have not started.

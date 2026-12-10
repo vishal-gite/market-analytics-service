@@ -2,7 +2,6 @@ package com.marketanalytics.ingestion.shadow;
 
 import com.marketanalytics.pricing.service.AlignedOptionValuation.Terms;
 import com.marketanalytics.pricing.service.PremiumAttribution.Shock;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -12,11 +11,11 @@ import java.util.UUID;
 /** Private capture contract. Source references are observations, not upstream completeness certificates. */
 record ChainCut(String epoch, UUID underlying, String exchange, String segment, Instant expiry,
                 Instant marketCut, Instant knowledgeCut, Instant deadline, String generation,
-                Carry carry, List<Shock> scenarios, QuantityEvidence quantityEvidence) {
+                Carry carry, List<Shock> scenarios, QuantityEvidence quantityEvidence, CausalPrefix prefix) {
     ChainCut(String epoch, UUID underlying, String exchange, String segment, Instant expiry,
              Instant marketCut, Instant knowledgeCut, Instant deadline, String generation, Carry carry) {
         this(epoch, underlying, exchange, segment, expiry, marketCut, knowledgeCut, deadline, generation, carry,
-                List.of(), null);
+                List.of(), null, null);
     }
 
     ChainCut {
@@ -28,13 +27,35 @@ record ChainCut(String epoch, UUID underlying, String exchange, String segment, 
                 || !marketCut.isBefore(expiry) || knowledgeCut.isBefore(marketCut) || deadline.isBefore(knowledgeCut)
                 || Duration.between(marketCut, deadline).compareTo(Duration.ofMinutes(1)) > 0
                 || !carry.appliesAt(marketCut, knowledgeCut) || scenarios.size() > 8
-                || quantityEvidence != null && !quantityEvidence.appliesAt(marketCut, knowledgeCut)) {
+                || quantityEvidence != null && !quantityEvidence.appliesAt(marketCut, knowledgeCut)
+                || prefix != null && !prefix.knowledgeCut().equals(knowledgeCut)) {
             throw new IllegalArgumentException("Invalid chain cut");
         }
     }
 
+    ChainCut withPrefix(CausalPrefix evidence) {
+        return new ChainCut(epoch, underlying, exchange, segment, expiry, marketCut, knowledgeCut, deadline, generation,
+                carry, scenarios, quantityEvidence, evidence);
+    }
+
+    record Automatic(UUID underlying, String exchange, String segment, Instant expiry, Carry carry,
+                     QuantityEvidence quantityEvidence, int cadenceSeconds) {
+        Automatic {
+            if (underlying == null || !named(exchange) || !named(segment) || expiry == null || carry == null
+                    || cadenceSeconds < 2 || cadenceSeconds > 30) {
+                throw new IllegalArgumentException("Invalid automatic cohort policy");
+            }
+        }
+
+        ChainCut at(String epoch, String generation, Instant cut) {
+            return new ChainCut(epoch, underlying, exchange, segment, expiry, cut, cut, cut.plusSeconds(25),
+                    generation, carry, List.of(), quantityEvidence, null);
+        }
+    }
+
     UUID id() {
-        return UUID.nameUUIDFromBytes(toString().getBytes(StandardCharsets.UTF_8));
+        return CutIdentity.id("chain-cut-request-v2", epoch, underlying, exchange, segment, expiry,
+                marketCut, knowledgeCut, deadline, generation, carry, scenarios, quantityEvidence);
     }
 
     String scope() {
@@ -73,7 +94,8 @@ record ChainCut(String epoch, UUID underlying, String exchange, String segment, 
 
     record Capture(ChainCut cut, String route, List<String> requiredRoutes, List<UUID> expectedContracts,
                    List<CanonicalObservation> options, CanonicalObservation spot,
-                   List<CanonicalObservation> futures, List<CanonicalObservation> baselines, long observedShardPrefix) {
+                   List<CanonicalObservation> futures, List<CanonicalObservation> baselines, long observedShardPrefix,
+                   int expectedCalls) {
         Capture {
             requiredRoutes = List.copyOf(requiredRoutes);
             expectedContracts = List.copyOf(expectedContracts);

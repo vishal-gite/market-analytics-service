@@ -1,5 +1,13 @@
 # Numerical validation standard
 
+## Batch 4 causal shadow fixtures
+
+`SettlementPayoffSweepTest` verifies M29 on strikes 90, 100 and 110. Direct intrinsic payoffs at the three strikes are 40, 20 and 40 INR in the first fixture. A second fixture gives 20 INR at all three strikes, so a spot of 105 selects 100 under the nearest-spot then lower-strike tie rule. The sweep uses exact `BigDecimal` arithmetic and applies no rounding. The shadow worker emits this statistic only for a fenced configured cohort with eligible, quantity-qualified OI across its constituents.
+
+`ShadowFoundationTest` checks intraday realized-window revision lineage and actual slot coverage. `batch2_oracle.py`, `batch3_oracle.py` and `batch4_oracle.py` reproduce independent pricing, volatility and attribution references. The Prompt 9 runs match their starting outputs byte-for-byte.
+
+The M28 basis-change fixture uses a basis of −1.75 INR/unit followed by +0.75 INR/unit after 2.5 elapsed seconds. The expected change is +2.50 INR/unit and the velocity is +1 INR/unit/s. The same fixture with a changed maturity withholds the result.
+
 Batch 4 tests for M15 and M16 compare BSM and fixed-forward Black-76 exact combined shocks and selected Taylor residuals against independent Decimal and finite-difference values. Run `python verification/batch4_oracle.py`. Both fixture tolerances are 2e-12 INR per unit. The selected second-order approximation omits derivatives outside its defined set. Both market-calibrated endpoints are labelled as such.
 
 The adversarial checks independently evaluate tiny OTM premiums for adjacent binary64 spot and strike coordinates. They also establish a nonlinear IV counterexample using an exact Black-76 premium of `0.9544997361036416` at volatility 4. A half-tick of `0.002665` lies beyond the repriced premium at volatility 4.05 even though the local Vega estimate is below five volatility points. Both new fixture rows are reproduced by `python verification/batch2_oracle.py`.

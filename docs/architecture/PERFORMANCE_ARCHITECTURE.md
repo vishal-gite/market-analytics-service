@@ -1,5 +1,28 @@
 # Performance architecture
 
+## Prompt 9 controlled comparison
+
+The isolated KRaft fixture used Java 21.0.9 on Windows with 2,000 synthetic ticks, one source partition and fan-out to two shards. It verifies committed counts and measures visibility from submit to the last shard disposition. It does not exercise analytical workers or SQL projections under load.
+
+| Metric | Starting revision | Prompt 9 run |
+| --- | ---: | ---: |
+| Submitted source ticks/s | 999.5 | 999.9 |
+| Committed shard dispositions/s | 486.2 | 1,054.1 |
+| Completed tick equivalents/s | 243.1 | 527.1 |
+| p50 / p95 visibility (ms) | 6,094.13 / 6,619.22 | 1,717.34 / 1,921.73 |
+| p99 / p99.9 visibility (ms) | 6,731.93 / 6,754.82 | 1,972.29 / 1,994.78 |
+| Maximum visibility (ms) | 6,759.40 | 2,000.66 |
+| Process CPU (ms) | 34,234 | 22,828 |
+| Dispositions outside bounded quote history | 1,088 | 806 |
+
+A preceding post-change run reported 497.2 shard dispositions/s and 5,945.65 ms p99. The range of observed results precludes attributing the full change to a single optimization. The instrumented run found one cold context read (0.05 ms) and 2,000 source decodes (205.56 µs mean). There were 996 committed shard dispositions at the last submission, leaving 3,004 outstanding. Drain took 1,794.48 ms. Process allocation was 702,885,520 bytes and GC was 72 ms during the measurement. Process counters include the private broker and test client. The baseline was uninstrumented for these counters.
+
+Task-local context reuse removes a repeated persistent previous-quote read from the hot path. Reverse quote selection avoids deserializing older rows after finding the newest eligible cut input. Worker and projection timers support separate stage measurement. These runs establish neither a dominant CPU bottleneck nor a language or native-code limitation. Sustained throughput, stage-level CPU attribution, analytical publication and SQL-projection throughput remain open.
+
+A higher-load run used 6,000 ticks at 1,498.0 submitted/s, with 1,110.8 committed shard dispositions/s (555.4 completed tick equivalents/s) and no unexpected dispositions. Visibility p50/p95/p99/p99.9 was 5,751.62/6,927.93/7,018.71/7,080.92 ms, with a 7,081.01 ms maximum. There were 1,187 dispositions by the last submission, leaving 10,813 outstanding. Drain took 6,797.92 ms. The run recorded 58,781 process CPU ms, 1,890,653,592 allocated bytes, 230 ms of GC and 5,880 dispositions outside bounded quote history. This larger burst also fell below sustained arrival capacity.
+
+The final combined verification repeated the 2,000-tick fixture at 995.5 submitted ticks/s, 912.4 committed shard dispositions/s and 2,507.69 ms p99 visibility. The run recorded 878 dispositions at the last submission and 2,374.84 ms of drain time. The sustained 1,000 source records/s gate remains unmet.
+
 ## Batch 4 milestone measurement
 
 The legacy isolated two-shard fan-out workload submitted 2,000 synthetic ticks at 1,000.4/s. All 4,000 shard dispositions committed at 796.3/s, equivalent to 398.2 completed input ticks/s with fan-out two. Visibility p50/p95/p99/p99.9 was 2.77/3.03/3.11/3.13 seconds. The run used 26.25 process CPU seconds and counted 1,202 dispositions outside the bounded quote history. Backlog developed. The fixture measures ingestion and routing and does not exercise the new cut worker or V7 projection under load. New-path allocation, throughput, queue behavior under load, stage bottlenecks and production capacity remain unmeasured.

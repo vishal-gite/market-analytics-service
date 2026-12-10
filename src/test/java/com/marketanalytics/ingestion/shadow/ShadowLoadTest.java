@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.Admin;
@@ -81,6 +82,8 @@ class ShadowLoadTest {
                 int[] shardsSeen = new int[count];
                 long start = System.nanoTime();
                 long cpuStart = ProcessHandle.current().info().totalCpuDuration().orElse(Duration.ZERO).toMillis();
+                long allocatedStart = totalAllocation();
+                long gcStart = gcMillis();
                 int sent = 0;
                 int committedShards = 0;
                 int journals = 0;
@@ -88,6 +91,7 @@ class ShadowLoadTest {
                 int outsideHistory = 0;
                 long journalBytes = 0;
                 long lastOutput = start;
+                long completedAtLastSubmission = -1;
                 long deadline = start + Duration.ofSeconds(90).toNanos()
                         + (long) count * 1_000_000_000L / rate;
                 while (System.nanoTime() < deadline && (journals < count || committedShards < 2 * count)) {
@@ -95,6 +99,7 @@ class ShadowLoadTest {
                         sentAt[sent] = System.nanoTime();
                         producer.send(new ProducerRecord<>(TICKS, 0, NOW.toEpochMilli(), SPOT.toString(), events.get(sent)));
                         sent++;
+                        if (sent == count) completedAtLastSubmission = committedShards;
                     }
                     for (var record : reader.poll(Duration.ofMillis(1))) {
                         if (record.topic().equals(topics.journal())) {
@@ -140,6 +145,16 @@ class ShadowLoadTest {
                         committedShards * 1e9 / (lastOutput - start), sourceBytes / count, journalBytes / count,
                         committedShards / count, unexpected, outsideHistory, percentile(latency, .50), percentile(latency, .95),
                         percentile(latency, .99), percentile(latency, .999), percentile(latency, 1), cpu);
+                var decode = metrics.get("analytics.shadow.decode").timer();
+                var cold = metrics.get("analytics.shadow.context.cold.lookup").timer();
+                long allocatedEnd = totalAllocation();
+                System.out.printf(java.util.Locale.ROOT,
+                        "SHADOW_PROFILE decoded=%d mean_decode_us=%.2f context_cold_reads=%d "
+                                + "context_cold_ms=%.2f shard_dispositions_at_last_submit=%d "
+                                + "drain_ms=%.2f process_allocated_bytes=%d gc_ms=%d%n",
+                        decode.count(), decode.mean(TimeUnit.MICROSECONDS), cold.count(), cold.totalTime(TimeUnit.MILLISECONDS),
+                        completedAtLastSubmission, Math.max(0, lastOutput - sentAt[count - 1]) / 1e6,
+                        allocatedStart < 0 || allocatedEnd < 0 ? -1 : allocatedEnd - allocatedStart, gcMillis() - gcStart);
                 runtime.stop();
                 var source = new TopicPartition(TICKS, 0);
                 String group = namespace + "-v1-" + plan.epoch();
@@ -182,6 +197,17 @@ class ShadowLoadTest {
         } finally {
             broker.destroy();
         }
+    }
+
+    private static long totalAllocation() {
+        var threads = java.lang.management.ManagementFactory.getThreadMXBean();
+        return threads instanceof com.sun.management.ThreadMXBean profiler && profiler.isThreadAllocatedMemoryEnabled()
+                ? profiler.getTotalThreadAllocatedBytes() : -1L;
+    }
+
+    private static long gcMillis() {
+        return java.lang.management.ManagementFactory.getGarbageCollectorMXBeans().stream()
+                .mapToLong(bean -> Math.max(0, bean.getCollectionTime())).sum();
     }
 
     private static List<byte[]> prebuild(int count) throws Exception {

@@ -15,7 +15,7 @@ import java.util.UUID;
 
 /** A bounded completed-bar calculation over an explicit calendar-derived slot schedule. */
 public final class PointInTimeVolatility {
-    public static final String VERSION = "realized-window-v2";
+    public static final String VERSION = "realized-window-v3";
     private final RollingVolatilityCalculator rolling = new RollingVolatilityCalculator();
     private final ParkinsonVolatilityCalculator parkinson = new ParkinsonVolatilityCalculator();
     private final GarmanKlassVolatilityCalculator garmanKlass = new GarmanKlassVolatilityCalculator();
@@ -68,20 +68,23 @@ public final class PointInTimeVolatility {
     public record Estimate(double annualVariance, double annualVolatility) {}
     public record Result(String formulaVersion, Request window, Status status, int bars, int returns,
                          Estimate closeToClose, Estimate parkinson, Estimate garmanKlass, Estimate rogersSatchell,
-                         Estimate yangZhang, Double intradayRealizedVariance, List<UUID> revisions) {
+                         Estimate yangZhang, Double intradayRealizedVariance, List<UUID> revisions, List<Slot> matchedSlots) {
         public Coverage coverage() {
-            var slots = revisions.isEmpty() ? List.<Slot>of() : window.expected();
             return new Coverage(window.expected().size(), bars, returns,
-                    slots.isEmpty() ? null : slots.getFirst().start(),
-                    slots.isEmpty() ? null : slots.getLast().end(),
+                    window.expected().isEmpty() ? null : window.expected().getFirst().start(),
+                    window.expected().isEmpty() ? null : window.expected().getLast().end(),
+                    matchedSlots.isEmpty() ? null : matchedSlots.getFirst().start(),
+                    matchedSlots.isEmpty() ? null : matchedSlots.getLast().end(),
+                    window.expected().size() - matchedSlots.size(),
                     closeToClose == null ? 0 : returns, parkinson == null ? 0 : bars,
                     garmanKlass == null ? 0 : bars, rogersSatchell == null ? 0 : bars,
                     yangZhang == null ? 0 : returns, intradayRealizedVariance == null ? 0 : returns,
                     yangZhang == null ? null : revisions.getFirst(), window.periodsPerYear());
         }
     }
-    public record Coverage(int requestedBars, int matchedBars, int adjacentReturns, Instant effectiveStart,
-                           Instant effectiveEnd, int closeToCloseReturns, int parkinsonBars, int garmanKlassBars,
+    public record Coverage(int requestedBars, int matchedBars, int adjacentReturns, Instant requestedStart,
+                           Instant requestedEnd, Instant effectiveStart, Instant effectiveEnd, int missingBars,
+                           int closeToCloseReturns, int parkinsonBars, int garmanKlassBars,
                            int rogersSatchellBars, int yangZhangSessionPairs, int realizedVarianceReturns,
                            UUID yangZhangPriorCloseRevision, double periodsPerYear) {}
     private record Versioned(int revision, Candle bar, Correction correction, Binding binding, UUID id) {
@@ -110,7 +113,7 @@ public final class PointInTimeVolatility {
             if (correction != null) {
                 var previousCorrection = correctionIds.putIfAbsent(correction.correctionId(), correction);
                 if (previousCorrection != null && !previousCorrection.equals(correction)) {
-                    return unavailable(window, Status.CONFLICTING_REVISIONS, 0);
+                    return unavailable(window, Status.CONFLICTING_REVISIONS, List.of(), List.of(), 0);
                 }
             }
             var next = new Versioned(correction == null ? 0 : correction.correctionSequence(), bar, correction,
@@ -124,49 +127,62 @@ public final class PointInTimeVolatility {
                 else if (next.id().compareTo(previous.id()) < 0) selected.put(slot.start(), next);
             }
         }
-        if (!conflicts.isEmpty()) return unavailable(window, Status.CONFLICTING_REVISIONS, selected.size());
-        if (selected.size() != required.size()) return unavailable(window, Status.MISSING_COVERAGE, selected.size());
-        if (required.size() < 3) return unavailable(window, Status.INSUFFICIENT, selected.size());
-
         var bars = new ArrayList<OhlcBarObservation>(selected.size());
         var ids = new ArrayList<UUID>(selected.size());
-        var returns = new ArrayList<BarReturnObservation>(selected.size() - 1);
+        var matched = new ArrayList<Slot>(selected.size());
+        var returns = new ArrayList<BarReturnObservation>(selected.size());
         double sumSquares = 0;
-        Binding binding = selected.get(window.expected().getFirst().start()).binding();
+        Binding binding = null;
+        Binding priorBinding = null;
+        OhlcBarObservation priorBar = null;
+        boolean bindingConflict = false;
         for (Slot slot : window.expected()) {
             var version = selected.get(slot.start());
+            if (version == null || conflicts.contains(slot.start()) || !slot.end().equals(version.bar().bucketEndTime())) {
+                priorBar = null;
+                continue;
+            }
             var bar = version.bar();
-            if (!binding.equals(version.binding())) {
-                return unavailable(window, Status.INCOMPATIBLE_BINDING, selected.size());
-            }
-            if (!slot.end().equals(bar.bucketEndTime())) {
-                return unavailable(window, Status.MISSING_COVERAGE, selected.size());
-            }
             var ohlc = new OhlcBarObservation(0, window.basis() == Basis.SUCCESSIVE_TRADING_SESSIONS ? "1d" : window.timeFrame(),
                     bar.bucketStartTime(), bar.bucketEndTime(), bar.open(), bar.high(), bar.low(), bar.close(),
                     bar.volume(), bar.isClosed(), bar.isSynthetic());
-            if (!ohlc.isValidRealTradedBar()) return unavailable(window, Status.MISSING_COVERAGE, selected.size());
-            if (!bars.isEmpty()) {
-                double r = LogReturnCalculator.logRatio(ohlc.close().doubleValue(), bars.getLast().close().doubleValue());
+            if (!ohlc.isValidRealTradedBar()) {
+                priorBar = null;
+                continue;
+            }
+            if (binding == null) binding = version.binding();
+            if (!binding.equals(version.binding())) bindingConflict = true;
+            if (priorBar != null && priorBinding.equals(version.binding())) {
+                double r = LogReturnCalculator.logRatio(ohlc.close().doubleValue(), priorBar.close().doubleValue());
                 sumSquares += r * r;
                 returns.add(new BarReturnObservation(ohlc, r, 0, null, false));
             }
             bars.add(ohlc);
             ids.add(version.id());
+            matched.add(slot);
+            priorBar = ohlc;
+            priorBinding = version.binding();
         }
+        Status incomplete = !conflicts.isEmpty() ? Status.CONFLICTING_REVISIONS
+                : bindingConflict ? Status.INCOMPATIBLE_BINDING
+                : matched.size() != required.size() ? Status.MISSING_COVERAGE
+                : matched.size() < 3 ? Status.INSUFFICIENT : null;
+        if (incomplete != null) return unavailable(window, incomplete, matched, ids, returns.size());
         double annual = window.periodsPerYear();
         Slot last = window.expected().getLast();
         if (window.basis() == Basis.ADJACENT_INTRADAY
                 && !Duration.between(last.start(), last.end()).equals(Duration.ofSeconds(Candle.nominalSeconds(window.timeFrame())))) {
             return new Result(VERSION, window, Status.INCOMPATIBLE_PERIODS, bars.size(), returns.size(),
-                    null, null, null, null, null, Double.isFinite(sumSquares) ? sumSquares : null, List.copyOf(ids));
+                    null, null, null, null, null, Double.isFinite(sumSquares) ? sumSquares : null,
+                    List.copyOf(ids), List.copyOf(matched));
         }
         return new Result(VERSION, window, Status.COMPLETE, bars.size(), returns.size(),
                 estimate(rolling.calculate(returns, annual).sampleAnnualizedVol()),
                 estimate(parkinson.calculate(bars, annual)), estimate(garmanKlass.calculate(bars, annual)),
                 estimate(rogersSatchell.calculate(bars, annual)),
                 window.basis() == Basis.SUCCESSIVE_TRADING_SESSIONS ? estimate(yangZhang.calculate(bars, annual)) : null,
-                window.basis() == Basis.ADJACENT_INTRADAY && Double.isFinite(sumSquares) ? sumSquares : null, List.copyOf(ids));
+                window.basis() == Basis.ADJACENT_INTRADAY && Double.isFinite(sumSquares) ? sumSquares : null,
+                List.copyOf(ids), List.copyOf(matched));
     }
 
     private static boolean matches(Request w, CanonicalObservation o) {
@@ -177,8 +193,9 @@ public final class PointInTimeVolatility {
                 && o.clocks().marketAt() != null && !o.clocks().marketAt().isAfter(w.marketCut());
     }
 
-    private static Result unavailable(Request w, Status status, int count) {
-        return new Result(VERSION, w, status, count, 0, null, null, null, null, null, null, List.of());
+    private static Result unavailable(Request w, Status status, List<Slot> matched, List<UUID> revisions, int returns) {
+        return new Result(VERSION, w, status, matched.size(), returns, null, null, null, null, null, null,
+                List.copyOf(revisions), List.copyOf(matched));
     }
 
     private static Estimate estimate(Double vol) {

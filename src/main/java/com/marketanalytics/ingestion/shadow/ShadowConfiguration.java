@@ -54,7 +54,8 @@ class ShadowConfiguration {
 
     record Deployment(String epoch, int partitions, BigDecimal strikeBucketWidth,
                       List<RoutingPlan.Placement> placements, ReferenceSnapshot.Manifest references,
-                      Map<String, String> topicIds) {}
+                      Map<String, String> topicIds, List<ChainCut.Automatic> autoCuts,
+                      List<VolatilityCutWork.Policy> volatilityWindows) {}
 
     static ObjectMapper codec(ObjectMapper base) {
         return base.copy()
@@ -67,7 +68,8 @@ class ShadowConfiguration {
     @Bean
     ShadowRuntime shadowMarketState(Settings settings, ObjectMapper mapper, MeterRegistry metrics,
                                    BrentImpliedVolatilitySolver solver,
-                                   @Value("${analytics.shadow.chain-cuts-enabled:false}") boolean cutsEnabled) throws java.io.IOException {
+                                   @Value("${analytics.shadow.chain-cuts-enabled:false}") boolean cutsEnabled,
+                                   @Value("${analytics.shadow.chain-causal-enabled:false}") boolean causalEnabled) throws java.io.IOException {
         ObjectMapper json = codec(mapper);
         if (Files.size(settings.manifest()) > 8 * 1024 * 1024) {
             throw new IllegalArgumentException("Shadow deployment manifest exceeds 8 MiB");
@@ -85,13 +87,16 @@ class ShadowConfiguration {
         String fingerprint = MbdcObservationDecoder.digest(json.writeValueAsBytes(List.of(
                 "source-event-dedup-v3", MbdcObservationDecoder.digest(manifest), settings.quoteHistory(), settings.dedupRetention().toMillis(),
                 settings.sourceTopics().stream().sorted().toList())));
-        if (cutsEnabled) fingerprint = MbdcObservationDecoder.digest((fingerprint + "|chain-cuts-v1")
+        if (cutsEnabled) fingerprint = MbdcObservationDecoder.digest((fingerprint + "|chain-cuts-v2|" + causalEnabled
+                + "|" + CutIdentity.hash(solver.numericalPolicy()))
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var builder = new ShadowTopology(json, references, routing, topics, Clock.systemUTC(), metrics,
                 fingerprint, settings.quoteHistory(), settings.dedupRetention());
         var sourceTopics = settings.sourceTopics().toArray(String[]::new);
         var additional = cutsEnabled ? ShadowTopology.CutTopics.from(settings.namespace(), config.epoch()) : null;
-        Topology topology = cutsEnabled ? builder.buildCuts(additional, new ChainCutCoordinator(new AlignedOptionValuation(solver)), sourceTopics)
+        Topology topology = cutsEnabled ? builder.buildCuts(additional, new ChainCutCoordinator(new AlignedOptionValuation(solver)),
+                config.autoCuts() == null ? List.of() : config.autoCuts(),
+                config.volatilityWindows() == null ? List.of() : config.volatilityWindows(), causalEnabled, sourceTopics)
                 : builder.build(sourceTopics);
         return new ShadowRuntime(settings, routing, topics, topology, metrics,
                 additional == null ? List.of() : additional.all(),

@@ -48,6 +48,13 @@ public class BrentImpliedVolatilitySolver {
         this(maxIterations, priceTolerance, volMin, volMax, .05);
     }
 
+    public record NumericalPolicy(int maxIterations, double priceTolerance, double volatilityMin,
+                                  double volatilityMax, double marketRadius, String marketPolicyVersion) {}
+
+    public NumericalPolicy numericalPolicy() {
+        return new NumericalPolicy(maxIterations, priceTolerance, volMin, volMax, marketVolRadius, MARKET_POLICY_VERSION);
+    }
+
     public ImpliedVolatilityResult solveMarket(BlackScholesFormula.Input input, double target, Double tickSize) {
         var solved = tickSize == null || tickSize <= 0 ? failure(UNAVAILABLE) : solve(input, target, tickSize);
         return solved.withMarketPolicy(new ImpliedVolatilityResult.MarketPolicy(MARKET_POLICY_VERSION,

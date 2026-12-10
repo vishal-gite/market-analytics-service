@@ -25,7 +25,8 @@ class ShadowChainProjection {
     KafkaMessageListenerContainer<String, String> shadowChainProjectionListener(
             @Value("${analytics.shadow.chain-projection-topic}") String topic,
             @Value("${analytics.shadow.bootstrap-servers}") String brokers, JdbcTemplate jdbc,
-            PlatformTransactionManager transactionManager, ObjectMapper mapper) {
+            PlatformTransactionManager transactionManager, ObjectMapper mapper,
+            io.micrometer.core.instrument.MeterRegistry metrics) {
         if (!topic.matches("s2-shadow[a-z0-9-]{0,35}\\.v1\\.[a-z0-9-]{1,24}\\.v2-chain")) {
             throw new IllegalArgumentException("Expected a private QFAE shadow chain topic");
         }
@@ -38,8 +39,9 @@ class ShadowChainProjection {
                 new StringDeserializer(), new StringDeserializer());
         var properties = new ContainerProperties(topic);
         properties.setAckMode(ContainerProperties.AckMode.RECORD);
-        properties.setMessageListener((MessageListener<String, String>) record ->
-                transaction.executeWithoutResult(status -> materialize(jdbc, json, topic, record.key(), record.value())));
+        var projection = metrics.timer("analytics.shadow.chain.sql.transaction");
+        properties.setMessageListener((MessageListener<String, String>) record -> projection.record(() ->
+                transaction.executeWithoutResult(status -> materialize(jdbc, json, topic, record.key(), record.value()))));
         var listener = new KafkaMessageListenerContainer<>(consumer, properties);
         // An unhandled projection error must leave the failed offset available for operator recovery.
         listener.setCommonErrorHandler(new org.springframework.kafka.listener.CommonContainerStoppingErrorHandler());
@@ -55,7 +57,9 @@ class ShadowChainProjection {
             throw new IllegalArgumentException("Cannot read v2 chain projection", e);
         }
         if (event.schemaVersion() != 2 || !"CHAIN_ANALYTICS".equals(event.eventType()) || !"SHADOW".equals(event.authority())
-                || !event.eventId().equals(event.revisionId()) || event.eligibleForPointInTime()
+                || event.eventId() == null || event.revisionId() == null
+                || event.eligibleForPointInTime() && (!"COMPLETE".equals(event.completeness()) || event.payload() == null
+                        || event.payload().causalPrefix() == null || !event.payload().coverage().sourcePrefixVerified())
                 || event.payload() != null && !key.equals(event.payload().underlying() + "/" + event.payload().exchange()
                     + "/" + event.payload().segment() + "/" + event.payload().expiry())) {
             throw new IllegalArgumentException("Unsupported chain projection envelope");
@@ -65,20 +69,30 @@ class ShadowChainProjection {
         long knowledge = event.knowledgeCut().getEpochSecond();
         int knowledgeNano = event.knowledgeCut().getNano();
         String scope = topic + "|" + key;
+        var supersedes = event.supersedesEventId();
+        if (supersedes != null && (supersedes.equals(event.eventId()) || !Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM shadow_chain_observation WHERE event_id = ? AND scope = ?
+                   AND payload ->> 'logicalKey' = ? AND payload ->> 'calculationConfigHash' = ?
+                   AND (market_second, market_nano, knowledge_second, knowledge_nano) = (?, ?, ?, ?))
+                """, Boolean.class, supersedes, scope, event.logicalKey(), event.calculationConfigHash(),
+                market, marketNano, knowledge, knowledgeNano)))) {
+            throw new IllegalStateException("Invalid chain supersession lineage");
+        }
         int inserted = jdbc.update("""
                 INSERT INTO shadow_chain_observation
-                    (event_id, scope, market_second, market_nano, knowledge_second, knowledge_nano, payload)
-                VALUES (?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
+                    (event_id, scope, market_second, market_nano, knowledge_second, knowledge_nano, payload, supersedes_event_id)
+                VALUES (?, ?, ?, ?, ?, ?, CAST(? AS jsonb), CAST(? AS uuid))
                 ON CONFLICT (event_id) DO NOTHING
-                """, event.eventId(), scope, market, marketNano, knowledge, knowledgeNano, payload);
+                """, event.eventId(), scope, market, marketNano, knowledge, knowledgeNano, payload, supersedes);
         if (inserted == 0 && !Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM shadow_chain_observation
                     WHERE event_id = ? AND scope = ?
-                      AND payload - 'calculatedAt' = CAST(? AS jsonb) - 'calculatedAt')
+                      AND (payload - 'calculatedAt') #- '{payload,observedShardPositions}' #- '{payload,causalPrefix}'
+                          = (CAST(? AS jsonb) - 'calculatedAt') #- '{payload,observedShardPositions}' #- '{payload,causalPrefix}')
                 """, Boolean.class, event.eventId(), scope, payload))) {
             throw new IllegalStateException("Conflicting immutable chain revision");
         }
-        if (event.payload() == null) return;
+        if (event.payload() == null && supersedes == null) return;
         jdbc.update("""
                 INSERT INTO shadow_chain_latest (scope, event_id, market_second, market_nano, knowledge_second, knowledge_nano)
                 VALUES (?, ?, ?, ?, ?, ?)
@@ -88,6 +102,7 @@ class ShadowChainProjection {
                 WHERE (excluded.market_second, excluded.market_nano, excluded.knowledge_second, excluded.knowledge_nano)
                     > (shadow_chain_latest.market_second, shadow_chain_latest.market_nano,
                        shadow_chain_latest.knowledge_second, shadow_chain_latest.knowledge_nano)
-                """, scope, event.eventId(), market, marketNano, knowledge, knowledgeNano);
+                   OR shadow_chain_latest.event_id = CAST(? AS uuid)
+                """, scope, event.eventId(), market, marketNano, knowledge, knowledgeNano, supersedes);
     }
 }

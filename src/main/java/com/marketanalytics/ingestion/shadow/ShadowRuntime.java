@@ -193,6 +193,9 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
                 if (offset != null && offset.offset() > end.getValue().offset()) throw new RetainedInputGap();
                 if (!committed.isEmpty() && offset == null && end.getValue().offset() > 0
                         && !partition.topic().equals(topics.progress()) && !partition.topic().equals(topics.rejected())
+                        && !partition.topic().endsWith(".cut-lifecycle")
+                        && !partition.topic().endsWith(".cut-admit")
+                        && !partition.topic().endsWith(".v2-realized")
                         && (additionalTopics.isEmpty() || !partition.topic().equals(additionalTopics.getLast()))) {
                     throw new RetainedInputGap();
                 }
@@ -200,6 +203,7 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
             if (committed.isEmpty()) {
                 if (ends.entrySet().stream().anyMatch(end -> owned.contains(end.getKey().topic())
                         && (additionalTopics.isEmpty() || !end.getKey().topic().equals(additionalTopics.getFirst()))
+                        && !end.getKey().topic().endsWith(".cut-admit")
                         && end.getValue().offset() != 0)) {
                     throw new RetainedInputGap();
                 }
@@ -224,6 +228,11 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
             }
         });
     }
+
+    ShadowConfiguration.Settings settings() { return settings; }
+    RoutingPlan plan() { return plan; }
+    ShadowTopology.Topics topics() { return topics; }
+    Map<String, String> topicIds() { return topicIds; }
 
     @Override
     public synchronized void stop() {

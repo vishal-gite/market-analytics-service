@@ -16,6 +16,43 @@ import java.util.List;
 @Component
 public class SettlementPayoffCalculator {
 
+    public record GrossStrike(BigDecimal strike, BigDecimal callUnits, BigDecimal putUnits) {}
+    public record Minimum(BigDecimal strike, BigDecimal payoff, List<BigDecimal> tiedStrikes) {}
+
+    /** Exact M29 sweep for ascending distinct strikes and already normalized nonnegative quantities. */
+    public static Minimum minimum(List<GrossStrike> strikes, BigDecimal spot) {
+        if (strikes.isEmpty() || spot == null || spot.signum() <= 0) return null;
+        BigDecimal puts = BigDecimal.ZERO, weightedPuts = BigDecimal.ZERO;
+        BigDecimal calls = BigDecimal.ZERO, weightedCalls = BigDecimal.ZERO, prior = BigDecimal.ZERO;
+        for (var row : strikes) {
+            if (row.strike().compareTo(prior) <= 0 || row.callUnits().signum() < 0 || row.putUnits().signum() < 0) {
+                throw new IllegalArgumentException("Invalid ordered OI support");
+            }
+            puts = puts.add(row.putUnits());
+            weightedPuts = weightedPuts.add(row.strike().multiply(row.putUnits()));
+            prior = row.strike();
+        }
+        BigDecimal best = null;
+        var ties = new java.util.ArrayList<BigDecimal>();
+        for (var row : strikes) {
+            BigDecimal strike = row.strike();
+            puts = puts.subtract(row.putUnits());
+            weightedPuts = weightedPuts.subtract(strike.multiply(row.putUnits()));
+            BigDecimal payoff = calls.multiply(strike).subtract(weightedCalls)
+                    .add(weightedPuts.subtract(strike.multiply(puts)));
+            if (best == null || payoff.compareTo(best) < 0) {
+                best = payoff;
+                ties.clear();
+            }
+            if (payoff.compareTo(best) == 0) ties.add(strike);
+            calls = calls.add(row.callUnits());
+            weightedCalls = weightedCalls.add(strike.multiply(row.callUnits()));
+        }
+        var winner = ties.stream().min(java.util.Comparator.comparing((BigDecimal k) -> k.subtract(spot).abs())
+                .thenComparing(BigDecimal::compareTo)).orElseThrow();
+        return new Minimum(winner, best, List.copyOf(ties));
+    }
+
     public record ValidStrikeOiNode(
             BigDecimal strikePrice,
             long callOpenInterest,

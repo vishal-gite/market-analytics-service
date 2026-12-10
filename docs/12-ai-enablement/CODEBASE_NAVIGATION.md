@@ -1,5 +1,7 @@
 # Codebase navigation
 
+Prompt 9 starts at BrokerCutAttestor, CausalCutControl, CutCapture, ChainCutCoordinator and VolatilityCutWork. The [retained source prefix contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#retained-source-prefix-contract) separates broker-visible evidence from exchange completeness.
+
 For the Batch 4 shadow lane, follow `ShadowTopology.CutCapture`, `ChainCutCoordinator.worker`, `ChainCutAnalytics.calculate` and `ShadowChainProjection.materialize`. Their [architecture](../architecture/LOW_LEVEL_DESIGN.md#batch-4-shadow-worker-boundary) identifies connected behavior and open source-completeness gates.
 
 This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.

@@ -1,5 +1,13 @@
 # Existing configuration and verification
 
+## Prompt 9 causal control and live volatility
+
+Use a fresh isolated epoch. Pre-create and pin the added epoch topics cut-admit, cut-certified, cut-lifecycle, volatility-work and v2-realized with the same placement partition count and finite retention. Confine certified writes to the attestor and its own task fan-out.
+
+Enable analytics.shadow.chain-causal-enabled and submit the cut shape to cut-admit. The attestor runs on a separate bounded consumer and acknowledges admission after producer acknowledgement. This boundary is at least once. The task-owned downstream lifecycle is transactional. Incomplete attestation produces a durable disposition and falls back to ordinary partial handling if timely.
+
+Manifest autoCuts entries specify underlying, exchange, segment, exact expiry, effective carry, optional quantity evidence and cadenceSeconds from 2 to 30. Eligible quote updates coalesce as optional owner-local dirty slots. volatilityWindows entries specify instrument, intraday timeFrame, 3 to 32 bars and nominal periodsPerYear. Accepted finalized/corrected candles queue bounded affected same-session windows. Apply V7 and V8 before starting the chain projection. Check cut-lifecycle for rejection, capacity, expiry and incomplete evidence.
+
 ## Batch 4 shadow chain operations
 
 Enable `analytics.shadow.chain-cuts-enabled` alongside the existing shadow switch only in an authorized shadow epoch. Pre-create the epoch-scoped `cut-requests`, `cut-work` and `v2-chain` topics with the routing partition count and finite delete retention. Use a fresh epoch for the changed topology. The existing topic budget includes these topics. Pin all data topic IDs in the deployment manifest's `topicIds` map, and retain changelog IDs for audited resume where available.

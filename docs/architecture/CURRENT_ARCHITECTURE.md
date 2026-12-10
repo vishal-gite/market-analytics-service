@@ -1,6 +1,6 @@
 # Current Service 2 architecture
 
-An opt-in Batch 4 shadow lane connects explicit cut commands to shard capture, bounded worker calculations, private grouped v2 output and optional PostgreSQL projection. The lane reports local eligibility and partial coverage. Upstream completeness and Service 3 production authority remain separate gates. [Current implementation](LOW_LEVEL_DESIGN.md#batch-4-shadow-worker-boundary)
+The opt-in Batch 4 shadow lane connects explicit and configured automatic cuts to shard capture, bounded worker calculations, private grouped v2 output and optional PostgreSQL projection. A separate control listener attests retained Kafka input through journal, context and shard fences. Configured finalized and corrected intraday candles drive a separate realized-volatility worker. Venue-wide coverage and Service 3 production authority remain separate gates. [Current implementation](DATA_AND_EVENT_CONTRACTS.md#retained-source-prefix-contract)
 
 This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
 

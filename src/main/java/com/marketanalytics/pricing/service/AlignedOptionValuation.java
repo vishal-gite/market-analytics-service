@@ -63,6 +63,10 @@ public final class AlignedOptionValuation {
         this.solver = Objects.requireNonNull(solver);
     }
 
+    public BrentImpliedVolatilitySolver.NumericalPolicy numericalPolicy() {
+        return solver.numericalPolicy();
+    }
+
     public Result calculate(ShardHistory options, UUID optionId, ShardHistory contexts, UUID contextId,
                             PricingModelType model, Instant valuationTime, Instant knowledgeCut,
                             Terms terms, Policy policy, Volatility independent) {

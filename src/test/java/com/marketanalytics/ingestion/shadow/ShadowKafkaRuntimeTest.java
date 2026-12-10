@@ -92,24 +92,37 @@ class ShadowKafkaRuntimeTest {
                         }
                         assertThat(processed).hasSize(3);
                     });
-                    var cut = new ChainCut(plan.epoch(), SPOT, "NSE", "TEST", expiry, NOW, NOW, NOW.plusSeconds(10),
+                    var cut = new ChainCut(plan.epoch(), SPOT, "NSE", "TEST", expiry, NOW, NOW, NOW.plusSeconds(20),
                             "test", new ChainCut.Carry(0, 0, "fixture-rates", "fixture-yield", START,
                             NOW.plusSeconds(60), START));
-                    writer.send(new ProducerRecord<>(cutTopics.requests(), 0, NOW.toEpochMilli(),
-                            cut.scope(), JSON.writeValueAsBytes(cut))).get();
+                    var proofClock = Clock.offset(Clock.systemUTC(), Duration.between(java.time.Instant.now(), NOW.plusMillis(100)));
+                    try (var probe = new KafkaConsumer<>(Map.of("bootstrap.servers", servers,
+                            "isolation.level", "read_committed", "auto.offset.reset", "none"),
+                            Serdes.ByteArray().deserializer(), Serdes.ByteArray().deserializer())) {
+                        var proof = new BrokerCutAttestor(namespace + "-v1-" + plan.epoch(), ids, proofClock)
+                                .attest(admin, probe, cut, List.of(TICKS), topics);
+                        assertThat(proof.fences()).hasSize(4);
+                        writer.send(new ProducerRecord<>(cutTopics.certified(), 0, NOW.toEpochMilli(),
+                                cut.scope(), JSON.writeValueAsBytes(cut.withPrefix(proof)))).get();
+                    }
                     var destination = new TopicPartition(cutTopics.observations(), 0);
-                    reader.assign(List.of(destination));
-                    reader.seekToBeginning(List.of(destination));
+                    var lifecycle = new TopicPartition(cutTopics.lifecycle(), 0);
+                    reader.assign(List.of(destination, lifecycle));
+                    reader.seekToBeginning(List.of(destination, lifecycle));
                     var received = new java.util.ArrayList<ChainCutAnalytics.Envelope>();
+                    var dispositions = new java.util.ArrayList<ShadowTopology.CutLifecycle>();
                     await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
                         for (var record : reader.poll(Duration.ofMillis(150))) {
-                            received.add(JSON.readValue(record.value(), ChainCutAnalytics.Envelope.class));
+                            if (record.topic().equals(cutTopics.lifecycle())) {
+                                dispositions.add(JSON.readValue(record.value(), ShadowTopology.CutLifecycle.class));
+                            } else received.add(JSON.readValue(record.value(), ChainCutAnalytics.Envelope.class));
                         }
-                        assertThat(received).hasSize(1);
+                        assertThat(received).as("cut lifecycle %s", dispositions).hasSize(1);
                     });
                     assertThat(received.getFirst().payload().observedOiPcr()).isEqualTo("0.5");
                     assertThat(received.getFirst().payload().coverage().eligible()).isEqualTo(2);
-                    assertThat(received.getFirst().eligibleForPointInTime()).isFalse();
+                    assertThat(received.getFirst().eligibleForPointInTime()).isTrue();
+                    assertThat(received.getFirst().payload().causalPrefix().fences()).hasSize(4);
                 } finally {
                     runtime.stop();
                 }

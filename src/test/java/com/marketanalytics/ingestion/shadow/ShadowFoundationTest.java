@@ -361,7 +361,122 @@ class ShadowFoundationTest {
             assertThat(event.payload().legs().getFirst().premiums()).anyMatch(p -> p.rawGreeksPerUnit() != null);
             requests.pipeInput(cut.scope(), JSON.writeValueAsBytes(cut), NOW);
             assertThat(output.isEmpty()).isTrue();
+            var lifecycle = driver.createOutputTopic(cutTopics.lifecycle(), keys.deserializer(), bytes.deserializer());
+            requests.pipeInput("invalid", new byte[]{1}, NOW);
+            var dispositions = new java.util.ArrayList<ShadowTopology.CutLifecycle>();
+            for (byte[] bytesValue : lifecycle.readValuesToList()) {
+                dispositions.add(JSON.readValue(bytesValue, ShadowTopology.CutLifecycle.class));
+            }
+            assertThat(dispositions).extracting(ShadowTopology.CutLifecycle::disposition)
+                    .contains("DISPATCHED", "ACCEPTED", "PARTIAL", "REJECTED");
         }
+    }
+
+    @Test
+    void acceptedCorrectionSupersedesTheAffectedLiveVolatilityWindow() throws IOException {
+        var plan = routing(1);
+        var topics = ShadowTopology.Topics.from("s2-shadow-volatility", plan.epoch());
+        var cutTopics = ShadowTopology.CutTopics.from("s2-shadow-volatility", plan.epoch());
+        var coordinator = new ChainCutCoordinator(new com.marketanalytics.pricing.service.AlignedOptionValuation(
+                new com.marketanalytics.pricing.iv.BrentImpliedVolatilitySolver(100, 1e-7, .0001, 5)));
+        var topology = new ShadowTopology(JSON, references(), plan, topics, Clock.fixed(NOW, ZoneOffset.UTC),
+                new SimpleMeterRegistry(), "volatility-fixture", 8, Duration.ofMinutes(1)).buildCuts(cutTopics, coordinator,
+                List.of(), List.of(new VolatilityCutWork.Policy(CALL, "ONE_MINUTE", 3, 94500)), false, CANDLES, CORRECTED);
+        var settings = new Properties();
+        settings.put(StreamsConfig.APPLICATION_ID_CONFIG, "shadow-volatility-fixture");
+        settings.put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "unused:9092");
+        settings.put(StreamsConfig.STATE_DIR_CONFIG, state.toString());
+        try (var driver = new TopologyTestDriver(topology, settings, NOW)) {
+            var keys = Serdes.String();
+            var bytes = Serdes.ByteArray();
+            var candles = driver.createInputTopic(CANDLES, keys.serializer(), bytes.serializer());
+            var corrections = driver.createInputTopic(CORRECTED, keys.serializer(), bytes.serializer());
+            var output = driver.createOutputTopic(cutTopics.volatility(), keys.deserializer(), bytes.deserializer());
+            ObjectNode middle = null;
+            for (int slot = 0; slot < 3; slot++) {
+                var bar = fixture("frozen-candle.json");
+                bar.put("bucketStartTime", START.plusSeconds(60L * slot).toString());
+                bar.put("bucketEndTime", START.plusSeconds(60L * (slot + 1)).toString());
+                bar.put("generatedAt", NOW.toString());
+                if (slot == 1) middle = bar.deepCopy();
+                candles.pipeInput(CALL.toString(), envelope("CANDLE_ONE_MINUTE", bar, bar, 0, null), NOW);
+            }
+            var original = JSON.readTree(output.readValue());
+            assertThat(original.path("coverage").path("matchedBars").asInt()).isEqualTo(3);
+            var revised = middle.deepCopy();
+            revised.put("close", 102.0);
+            revised.put("high", 104.0);
+            var command = (ObjectNode) JSON.readTree(envelope("CANDLE_CORRECTED", middle, revised, 2, UUID.randomUUID()));
+            ((ObjectNode) command.path("payload")).put("bucketStartTime", START.plusSeconds(60).toString());
+            corrections.pipeInput(CALL.toString(), JSON.writeValueAsBytes(command), NOW);
+            var after = JSON.readTree(output.readValue());
+            assertThat(after.path("supersedesEventId").asText()).isEqualTo(original.path("eventId").asText());
+            assertThat(after.path("payload").path("intradayRealizedVariance").asDouble())
+                    .isNotEqualTo(original.path("payload").path("intradayRealizedVariance").asDouble());
+        }
+    }
+
+    @Test
+    void configuredQuoteScopeDispatchesAnAutomaticCutWithoutOperatorRequest() throws IOException {
+        var plan = routing(1);
+        var topics = ShadowTopology.Topics.from("s2-shadow-auto", plan.epoch());
+        var cutTopics = ShadowTopology.CutTopics.from("s2-shadow-auto", plan.epoch());
+        var expiry = EXPIRY.atTime(15, 30).atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant();
+        var time = new java.util.concurrent.atomic.AtomicReference<>(NOW);
+        var clock = new Clock() {
+            public java.time.ZoneId getZone() { return ZoneOffset.UTC; }
+            public Clock withZone(java.time.ZoneId zone) { return this; }
+            public Instant instant() { return time.get(); }
+        };
+        var coordinator = new ChainCutCoordinator(new com.marketanalytics.pricing.service.AlignedOptionValuation(
+                new com.marketanalytics.pricing.iv.BrentImpliedVolatilitySolver(100, 1e-7, .0001, 5)));
+        var auto = new ChainCut.Automatic(SPOT, "NSE", "TEST", expiry,
+                new ChainCut.Carry(0, 0, "fixture-rates", "fixture-yield", START, NOW.plusSeconds(60), START), null, 2);
+        var topology = new ShadowTopology(JSON, cutReferences(expiry), plan, topics, clock,
+                new SimpleMeterRegistry(), "auto-fixture", 8, Duration.ofMinutes(1)).buildCuts(cutTopics,
+                coordinator, List.of(auto), List.of(), false, TICKS);
+        var settings = new Properties();
+        settings.put(StreamsConfig.APPLICATION_ID_CONFIG, "shadow-auto-fixture");
+        settings.put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "unused:9092");
+        settings.put(StreamsConfig.STATE_DIR_CONFIG, state.toString());
+        try (var driver = new TopologyTestDriver(topology, settings, NOW)) {
+            var keys = Serdes.String();
+            var bytes = Serdes.ByteArray();
+            var ticks = driver.createInputTopic(TICKS, keys.serializer(), bytes.serializer());
+            var output = driver.createOutputTopic(cutTopics.observations(), keys.deserializer(), bytes.deserializer());
+            ticks.pipeInput(SPOT.toString(), chainTick(SPOT, 101, "100", null), NOW);
+            ticks.pipeInput(CALL.toString(), chainTick(CALL, 201, "5", 20L), NOW);
+            ticks.pipeInput(PUT.toString(), chainTick(PUT, 202, "5", 10L), NOW);
+            assertThat(output.isEmpty()).isTrue();
+            time.set(NOW.plusSeconds(2));
+            driver.advanceWallClockTime(Duration.ofSeconds(2));
+            var event = JSON.readValue(output.readValue(), ChainCutAnalytics.Envelope.class);
+            assertThat(event.cutoffAt()).isEqualTo(NOW.plusSeconds(2));
+            assertThat(event.payload().coverage().observed()).isEqualTo(2);
+            assertThat(event.eligibleForPointInTime()).isFalse();
+            assertThat(output.isEmpty()).isTrue();
+        }
+    }
+
+    @Test
+    void basisChangeUsesComparableContractsAndElapsedCutSeconds() {
+        var maturity = NOW.plusSeconds(3600);
+        var carry = new ChainCut.Carry(0, 0, "fixture-rate", "fixture-yield", START, maturity, START);
+        var cut = new ChainCut(routing(1).epoch(), SPOT, "NSE", "TEST", maturity, NOW, NOW, NOW.plusSeconds(5), "test", carry);
+        var previous = NOW.minusSeconds(2).minusMillis(500);
+        var spotBefore = new ChainCutAnalytics.Input(SPOT, SPOT, "kite", TICKS, 0, "11", previous, previous);
+        var spotNow = new ChainCutAnalytics.Input(SPOT, SPOT, "kite", TICKS, 0, "12", NOW, NOW);
+        var futureBefore = new ChainCutAnalytics.Input(CALL, CALL, "kite", TICKS, 0, "13", previous, previous);
+        var futureNow = new ChainCutAnalytics.Input(CALL, CALL, "kite", TICKS, 0, "14", NOW, NOW);
+        var earlier = new ChainCutAnalytics.PriorBasis(CALL, maturity, "v1", "-1.75", previous, futureBefore);
+        var current = new ChainCutAnalytics.PriorBasis(CALL, maturity, "v1", "0.75", NOW, futureNow);
+        var prior = new ChainCutAnalytics.Prior(previous, previous, "test", List.of(), spotBefore, List.of(earlier));
+        var result = ChainCutAnalytics.basisChange(cut, prior, spotNow, current);
+        assertThat(new BigDecimal(result.changeInrPerUnit())).isEqualByComparingTo("2.50");
+        assertThat(new BigDecimal(result.velocityInrPerUnitPerSecond())).isEqualByComparingTo("1");
+        assertThat(result.baselineFuture()).isEqualTo(futureBefore);
+        var rolled = new ChainCutAnalytics.PriorBasis(CALL, maturity.plusSeconds(1), "v1", "0.75", NOW, futureNow);
+        assertThat(ChainCutAnalytics.basisChange(cut, prior, spotNow, rolled)).isNull();
     }
 
     static ReferenceSnapshot cutReferences(Instant expiry) {

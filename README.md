@@ -1,6 +1,6 @@
 # Quantitative Financial Analytics Engine (QFAE)
 
-Batch 4 has an opt-in private chain shadow path. Explicit cuts reach shard capture, calculation, versioned Kafka output and an optional PostgreSQL projection. Source completeness remains unattested, so outputs stay partial and ineligible for point-in-time consumption. [Implementation and gates](docs/11-roadmap/EXECUTION_TRACKER.md#batch-4-coordinated-shadow-milestone)
+Batch 4 has an opt-in private shadow path for configured chain cuts and intraday realized volatility. A chain cut can qualify for point-in-time use over the retained Kafka input when the causal broker fences and valuation checks pass. Configured quote changes and finalized or corrected candles can schedule bounded calculations. The legacy path retains production authority. [Implementation and gates](docs/11-roadmap/EXECUTION_TRACKER.md#prompt-9-causal-batch-4-work)
 
 Quantitative Financial Analytics Engine (QFAE), formerly Market Analytics Service, is Service 2. QFAE produces deterministic pricing, Greeks, volatility, futures, option-chain and liquidity analytics. Service 3 owns point-in-time features and training datasets. Service 4 owns forecasting and model training. Strategy execution and order placement belong downstream. See the [compatibility inventory](docs/09-operations/CONFIGURATION_REFERENCE.md#service-identity-and-compatibility).
 

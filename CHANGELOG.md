@@ -1,5 +1,12 @@
 # Changelog
 
+## Batch 4 causal shadow analytics
+
+- Attest retained Kafka source prefixes through journal, context and shard processing. Record explicit lifecycle outcomes and keep incomplete cuts ineligible.
+- Schedule configured chain refreshes and intraday volatility recalculations from finalized and corrected candles. Preserve observations and their knowledge-time lineage.
+- Separate deterministic analytical revisions from publication identities and support validated same-cut repairs in the PostgreSQL projection.
+- Record actual volatility sample coverage and add fenced max pain, comparable volume PCR and side-specific gross exposure coverage.
+
 ## Batch 4 coordinated shadow milestone
 
 - Add bounded cut capture and calculation tasks with schema 2 shadow results and optional PostgreSQL projections.

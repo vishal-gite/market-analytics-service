@@ -1,5 +1,11 @@
 # Service 2 low-level design
 
+## Prompt 9 control planes
+
+CausalCutControl runs BrokerCutAttestor off the Streams hot path. It checks source, journal, context and shard fences in sequence before dispatching a certified request. CutCapture verifies shard progress and takes bounded newest-first snapshots. Request registration and terminal lifecycle are Kafka-transactional in their respective tasks. Capture replay moves only diagnostic prefixes forward when input content agrees. Conflicts retain explicit dispositions.
+
+Shard tasks own dirty quote refresh slots and the selected intraday candle revision store. VolatilityCutWork receives immutable windows, invokes PointInTimeVolatility and emits a separate shadow family with predecessor lineage. ChainCutCoordinator owns short-lived same-cut repair heads. ShadowChainProjection accepts V8 lineage within one JDBC transaction. These work stages have separate Kafka partitions but still share the current JVM and worker thread pool.
+
 ## Batch 4 shadow worker boundary
 
 ```mermaid
