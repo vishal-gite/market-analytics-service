@@ -26,7 +26,7 @@ record ChainCut(String epoch, UUID underlying, String exchange, String segment, 
                 || !named(generation) || expiry == null || marketCut == null || knowledgeCut == null || deadline == null
                 || !marketCut.isBefore(expiry) || knowledgeCut.isBefore(marketCut) || deadline.isBefore(knowledgeCut)
                 || Duration.between(marketCut, deadline).compareTo(Duration.ofMinutes(1)) > 0
-                || !carry.appliesAt(marketCut, knowledgeCut) || scenarios.size() > 8
+                || !carry.knownAndStarted(marketCut, knowledgeCut) || scenarios.size() > 8
                 || quantityEvidence != null && !quantityEvidence.appliesAt(marketCut, knowledgeCut)
                 || prefix != null && !prefix.knowledgeCut().equals(knowledgeCut)) {
             throw new IllegalArgumentException("Invalid chain cut");
@@ -65,9 +65,13 @@ record ChainCut(String epoch, UUID underlying, String exchange, String segment, 
     record Carry(double rate, double yield, String rateRef, String yieldRef, Instant effectiveFrom,
                  Instant effectiveTo, Instant knownAt) {
         boolean appliesAt(Instant market, Instant knowledge) {
+            return knownAndStarted(market, knowledge) && market.isBefore(effectiveTo);
+        }
+
+        boolean knownAndStarted(Instant market, Instant knowledge) {
             return Double.isFinite(rate) && Double.isFinite(yield) && named(rateRef) && named(yieldRef)
                     && effectiveFrom != null && effectiveTo != null && knownAt != null
-                    && !market.isBefore(effectiveFrom) && market.isBefore(effectiveTo) && !knowledge.isBefore(knownAt);
+                    && effectiveFrom.isBefore(effectiveTo) && !market.isBefore(effectiveFrom) && !knowledge.isBefore(knownAt);
         }
 
         Terms terms(ChainCut cut, CanonicalObservation.Binding binding) {

@@ -1,5 +1,7 @@
 # Service 2 low-level design
 
+`ChainCutCoordinator.prepare` assembles a bounded publication set from the final chain envelope. Contract predecessor IDs derive from the previous revision ID and expected member UUID. Encoding and size checks complete before forwarding. The coordinator's `LiveIvHistory` store holds at most the configured sample limit per contract in the immutable epoch catalog. SQL V10–V11 read existing immutable chains with explicit policy and temporal bounds. [Lifecycle contract](DATA_AND_EVENT_CONTRACTS.md#contract-lifecycle-and-as-of-reads)
+
 The shadow cut worker emits a `ContractCutObservation` for each available leg after accepting a chain revision. The contract sink, chain sink and revision-head update run on the same Streams task. Partition keys and epoch-pinned topic IDs are explicit. Context fan-out serializes one immutable routed payload per input and forwards it with each shard's route key. The SQL projector remains a separate, bounded read-committed consumer. [Contract](DATA_AND_EVENT_CONTRACTS.md#contract-level-shadow-observations-and-revision-reads)
 
 ## Prompt 9 control planes

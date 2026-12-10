@@ -9,6 +9,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import org.apache.kafka.streams.processor.PunctuationType;
@@ -26,14 +27,20 @@ final class ChainCutCoordinator {
     static final String REVISIONS = "live-chain-revision-heads-v2";
     private static final int MAX_ACTIVE = 16;
     private final ChainCutAnalytics analytics;
+    private final LiveIvHistory.Policy historyPolicy;
 
     ChainCutCoordinator(AlignedOptionValuation valuation) {
-        analytics = new ChainCutAnalytics(valuation);
+        this(valuation, LiveIvHistory.DEFAULT);
+    }
+
+    ChainCutCoordinator(AlignedOptionValuation valuation, LiveIvHistory.Policy historyPolicy) {
+        analytics = new ChainCutAnalytics(valuation, historyPolicy);
+        this.historyPolicy = historyPolicy;
     }
 
     record Pending(ChainCut cut, List<String> expected, List<UUID> contracts,
                    TreeMap<String, ChainCut.Capture> captures, boolean conflict, int expectedCalls) {}
-    record RevisionHead(UUID eventId, boolean eligible, boolean fenced, int observed, int usable) {
+    record RevisionHead(UUID eventId, UUID revisionId, List<UUID> members, boolean eligible, boolean fenced, int observed, int usable) {
         boolean improves(RevisionHead previous) {
             return (!previous.eligible() || eligible) && (!previous.fenced() || fenced)
                     && observed >= previous.observed() && usable >= previous.usable()
@@ -49,6 +56,7 @@ final class ChainCutCoordinator {
             private WindowStore<String, byte[]> finished;
             private KeyValueStore<String, byte[]> prior;
             private WindowStore<String, byte[]> revisions;
+            private KeyValueStore<String, byte[]> ivHistory;
 
             @Override
             public void init(ProcessorContext<String, byte[]> context) {
@@ -57,6 +65,7 @@ final class ChainCutCoordinator {
                 finished = context.getStateStore(FINISHED);
                 prior = context.getStateStore(PRIOR);
                 revisions = context.getStateStore(REVISIONS);
+                ivHistory = context.getStateStore(LiveIvHistory.STORE);
                 context.schedule(Duration.ofSeconds(1), PunctuationType.WALL_CLOCK_TIME, this::expire);
             }
 
@@ -73,7 +82,7 @@ final class ChainCutCoordinator {
                     lifecycle(null, "REJECTED", "CAPTURE_ENCODING", record.timestamp());
                     return;
                 }
-                var cut = part.cut();
+                var cut = part == null ? null : part.cut();
                 if (cut == null || !cut.scope().equals(record.key()) || !valid(part)) {
                     lifecycle(cut, "REJECTED", "CAPTURE_SCOPE", record.timestamp());
                     return;
@@ -157,50 +166,71 @@ final class ChainCutCoordinator {
             }
 
             private void publish(String key, Pending active, long now) {
-                String disposition;
+                String scope = active.cut().scope();
+                ChainCutAnalytics.Calculation calculation;
                 try {
-                    String scope = active.cut().scope();
-                    var earlier = prior.get(scope);
+                    byte[] earlier = prior.get(scope);
                     var starting = io.micrometer.core.instrument.Timer.start(metrics);
-                    ChainCutAnalytics.Calculation calculation;
                     try {
                         calculation = analytics.calculate(active, clock.instant(), earlier == null ? null
                                 : decode(earlier, ChainCutAnalytics.Prior.class), outputTopic);
                     } finally {
                         starting.stop(metrics.timer("qfae.shadow.cut.calculate"));
                     }
-                    var event = calculation.event();
-                    String revisionKey = event.logicalKey() + "/" + event.calculationConfigHash();
-                    long revisionTime = event.knowledgeCut().toEpochMilli();
-                    var existing = revisions.fetch(revisionKey, revisionTime);
-                    var last = existing == null ? null : decode(existing, RevisionHead.class);
-                    var coverage = event.payload() == null ? null : event.payload().coverage();
-                    var next = new RevisionHead(event.eventId(), event.eligibleForPointInTime(),
-                            coverage != null && coverage.sourcePrefixVerified(),
-                            coverage == null ? 0 : coverage.observed(), coverage == null ? 0 : coverage.eligible());
-                    if (last == null || !next.eventId().equals(last.eventId()) && next.improves(last)) {
-                        var bytes = encode(last == null ? event : event.superseding(last.eventId()));
-                        if (bytes.length > 512 * 1024) throw new IllegalArgumentException("Chain output exceeds byte budget");
-                        context().forward(new Record<>(scope, bytes, now), "chain-shadow-v2");
-                        if (event.payload() != null) {
-                            for (var leg : event.payload().legs()) {
-                                var contract = ContractCutObservation.from(event, active.cut().carry(), leg, contractTopic);
-                                context().forward(new Record<>(leg.contract().toString(), encode(contract), now), "contract-shadow-v2");
-                            }
-                        }
-                        revisions.put(revisionKey, encode(next), revisionTime);
-                        disposition = event.payload() == null ? "UNAVAILABLE" : event.completeness();
-                        if (calculation.next() != null) prior.put(scope, encode(calculation.next()));
-                    } else {
-                        disposition = next.eventId().equals(last.eventId()) ? "DUPLICATE" : "RETAINED_EXISTING_REVISION";
-                    }
                 } catch (IllegalArgumentException | ArithmeticException invalid) {
-                    context().forward(new Record<>(active.cut().scope(),
-                            encode(analytics.unavailable(active, clock.instant(), outputTopic)), now), "chain-shadow-v2");
-                    disposition = "UNAVAILABLE";
+                    calculation = new ChainCutAnalytics.Calculation(analytics.unavailable(active, clock.instant(), outputTopic), null);
                 }
-                lifecycle(active.cut(), disposition, active.conflict() ? "CONFLICTING_CAPTURE"
-                        : active.captures().size() < active.expected().size() ? "CAPTURE_DEADLINE" : "EVALUATED", now);
+
+                var event = calculation.event();
+                String revisionKey = event.logicalKey() + "/" + event.calculationConfigHash();
+                long revisionTime = event.knowledgeCut().toEpochMilli();
+                byte[] existing = revisions.fetch(revisionKey, revisionTime);
+                var last = existing == null ? null : decode(existing, RevisionHead.class);
+                var coverage = event.payload() == null ? null : event.payload().coverage();
+                var next = new RevisionHead(event.eventId(), event.revisionId(), event.expectedContracts(),
+                        event.eligibleForPointInTime(), coverage != null && coverage.sourcePrefixVerified(),
+                        coverage == null ? 0 : coverage.observed(), coverage == null ? 0 : coverage.eligible());
+                if (last != null && (next.eventId().equals(last.eventId()) || !next.improves(last))) {
+                    complete(key, active, now, next.eventId().equals(last.eventId()) ? "DUPLICATE" : "RETAINED_EXISTING_REVISION",
+                            "EVALUATED");
+                    return;
+                }
+
+                var published = last == null ? event : event.superseding(last.eventId());
+                var comparisons = new java.util.HashMap<UUID, LiveIvHistory.Comparison>();
+                var historyWrites = new java.util.LinkedHashMap<String, byte[]>();
+                for (var sample : calculation.midSamples()) {
+                    var contract = sample.cohort().contract();
+                    String historyKey = scope + "/" + contract;
+                    byte[] stored = ivHistory.get(historyKey);
+                    var update = LiveIvHistory.evaluate(historyPolicy, event.calculationConfigHash(),
+                            stored == null ? null : decode(stored, LiveIvHistory.State.class), sample);
+                    comparisons.put(contract, update.comparison());
+                    if (update.state() != null) historyWrites.put(historyKey, encode(update.state()));
+                }
+                List<Publication> publications;
+                try {
+                    publications = prepare(scope, published, active.cut(), contractTopic, last, comparisons, this::encode);
+                } catch (IllegalArgumentException invalid) {
+                    complete(key, active, now, "REJECTED", "PUBLICATION_BUDGET_OR_MEMBERSHIP");
+                    return;
+                }
+                byte[] revisionBytes = encode(next);
+                byte[] priorBytes = calculation.next() == null ? null : encode(calculation.next());
+                // No locally recovered exception is allowed after the first forward.
+                for (var publication : publications) {
+                    context().forward(new Record<>(publication.key(), publication.value(), now), publication.sink());
+                }
+                revisions.put(revisionKey, revisionBytes, revisionTime);
+                for (var write : historyWrites.entrySet()) ivHistory.put(write.getKey(), write.getValue());
+                if (priorBytes != null) prior.put(scope, priorBytes);
+                complete(key, active, now, event.payload() == null ? "UNAVAILABLE" : event.completeness(),
+                        active.conflict() ? "CONFLICTING_CAPTURE"
+                                : active.captures().size() < active.expected().size() ? "CAPTURE_DEADLINE" : "EVALUATED");
+            }
+
+            private void complete(String key, Pending active, long now, String disposition, String reason) {
+                lifecycle(active.cut(), disposition, reason, now);
                 pending.delete(key);
                 finished.put(key, key.getBytes(StandardCharsets.US_ASCII), active.cut().knowledgeCut().toEpochMilli());
                 metrics.counter("qfae.shadow.cut.work.finished").increment();
@@ -224,27 +254,77 @@ final class ChainCutCoordinator {
         };
     }
 
+    record Publication(String sink, String key, byte[] value) {}
+
+    static List<Publication> prepare(String scope, ChainCutAnalytics.Envelope published, ChainCut cut,
+                                     String topic, RevisionHead predecessor, Map<UUID, LiveIvHistory.Comparison> comparisons,
+                                     java.util.function.Function<Object, byte[]> encode) {
+        var legs = new java.util.HashMap<UUID, ChainCutAnalytics.Leg>();
+        if (published.payload() != null) {
+            for (var leg : published.payload().legs()) {
+                if (legs.put(leg.contract(), leg) != null) throw new IllegalArgumentException("Duplicate output leg");
+            }
+        }
+        var members = published.expectedContracts();
+        var priorMembers = predecessor == null ? java.util.Set.<UUID>of() : java.util.Set.copyOf(predecessor.members());
+        if (members.size() > 256 || members.stream().distinct().count() != members.size()
+                || !new java.util.HashSet<>(members).containsAll(legs.keySet())) {
+            throw new IllegalArgumentException("Invalid output membership");
+        }
+        var publications = new ArrayList<Publication>(members.size() + 1);
+        byte[] chainBytes = encode.apply(published);
+        if (chainBytes.length > 512 * 1024) throw new IllegalArgumentException("Chain output exceeds byte budget");
+        publications.add(new Publication("chain-shadow-v2", scope, chainBytes));
+        long totalBytes = chainBytes.length;
+        for (var member : members) {
+            var contract = ContractCutObservation.from(published, cut, member, legs.get(member), topic,
+                    priorMembers.contains(member) ? predecessor.revisionId() : null, comparisons.get(member));
+            byte[] bytes = encode.apply(contract);
+            totalBytes += bytes.length;
+            if (bytes.length > 32 * 1024 || totalBytes > 2 * 1024 * 1024) {
+                throw new IllegalArgumentException("Contract output exceeds byte budget");
+            }
+            publications.add(new Publication("contract-shadow-v2", member.toString(), bytes));
+        }
+        return List.copyOf(publications);
+    }
+
     private static boolean valid(ChainCut.Capture part) {
         return !part.requiredRoutes().isEmpty() && part.requiredRoutes().size() <= 64
+                && part.requiredRoutes().stream().distinct().count() == part.requiredRoutes().size()
                 && (part.route() == null ? part.options().isEmpty() && part.futures().isEmpty()
                         && part.baselines().isEmpty() && part.spot() == null : part.requiredRoutes().contains(part.route()))
                 && part.observedShardPrefix() >= 0 && part.expectedContracts().size() <= 256
+                && part.expectedContracts().stream().distinct().count() == part.expectedContracts().size()
                 && part.expectedCalls() >= 0 && part.expectedCalls() <= part.expectedContracts().size()
                 && part.options().size() <= 32 && part.baselines().size() <= 32 && part.futures().size() <= 8
                 && part.options().stream().allMatch(o -> applicableOption(part, o))
-                && part.baselines().stream().allMatch(o -> applicableOption(part, o));
+                && part.baselines().stream().allMatch(o -> applicableOption(part, o))
+                && (part.spot() == null || applicableContext(part.cut(), part.spot(), CanonicalObservation.Product.SPOT)
+                        && part.cut().underlying().equals(part.spot().instrument().canonicalId()))
+                && part.futures().stream().allMatch(o -> applicableContext(part.cut(), o, CanonicalObservation.Product.FUTURE));
+    }
+
+    private static boolean applicableContext(ChainCut cut, CanonicalObservation o, CanonicalObservation.Product product) {
+        return applicable(cut, o, product) && o.body() instanceof CanonicalObservation.Quote;
     }
 
     private static boolean applicableOption(ChainCut.Capture part, CanonicalObservation observation) {
         var cut = part.cut();
+        if (!applicable(cut, observation, CanonicalObservation.Product.OPTION)
+                || !(observation.body() instanceof CanonicalObservation.Quote)) return false;
         var binding = observation.instrument();
-        return binding.product() == CanonicalObservation.Product.OPTION && observation.quality().eligible()
-                && binding.underlyingId().equals(cut.underlying()) && binding.exchange().equals(cut.exchange())
-                && binding.segment().equals(cut.segment()) && cut.expiry().equals(observation.quality().effectiveExpiry())
-                && cut.generation().equals(observation.quality().referenceGeneration())
-                && !observation.clocks().marketAt().isAfter(cut.marketCut())
-                && !observation.clocks().knownAt().isAfter(cut.knowledgeCut())
+        return cut.segment().equals(binding.segment()) && cut.expiry().equals(observation.quality().effectiveExpiry())
                 && part.expectedContracts().contains(binding.canonicalId());
+    }
+
+    private static boolean applicable(ChainCut cut, CanonicalObservation o, CanonicalObservation.Product product) {
+        return o != null && o.instrument() != null && o.quality() != null && o.clocks() != null
+                && o.instrument().product() == product && o.quality().eligible()
+                && cut.underlying().equals(o.instrument().underlyingId()) && cut.exchange().equals(o.instrument().exchange())
+                && cut.generation().equals(o.quality().referenceGeneration())
+                && o.clocks().marketAt() != null && !o.clocks().marketAt().isAfter(cut.marketCut())
+                && o.clocks().knownAt() != null && !o.clocks().knownAt().isAfter(cut.knowledgeCut());
     }
 
     static boolean sameObservationCapture(ChainCut.Capture a, ChainCut.Capture b) {

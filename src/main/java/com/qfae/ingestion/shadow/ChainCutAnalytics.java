@@ -40,9 +40,13 @@ final class ChainCutAnalytics {
     private final ImpliedCarryCalculator carry = new ImpliedCarryCalculator();
 
     ChainCutAnalytics(AlignedOptionValuation valuation) {
+        this(valuation, LiveIvHistory.DEFAULT);
+    }
+
+    ChainCutAnalytics(AlignedOptionValuation valuation, LiveIvHistory.Policy historyPolicy) {
         this.valuation = valuation;
-        this.config = CutIdentity.hash("chain-live-shadow-v2", POLICY, valuation.numericalPolicy(),
-                FRESH, SKEW, "configured-membership");
+        this.config = CutIdentity.hash("chain-live-shadow-v3", POLICY, valuation.numericalPolicy(),
+                FRESH, SKEW, "configured-membership", historyPolicy);
     }
 
     record Input(UUID observationId, UUID instrumentId, String provider, String topic, int partition,
@@ -85,7 +89,9 @@ final class ChainCutAnalytics {
     record Attribution(UUID contract, Instant startingMarketCut, Instant startingKnowledgeCut, Input startingOption,
                        Input startingContext, PremiumAttribution.Change change, double observedPremiumChange,
                        double marketResidual, String origin) {}
-    record Calculation(Envelope event, Prior next) {}
+    record Calculation(Envelope event, Prior next, List<com.qfae.volatility.implied.PointInTimeIvHistory.Sample> midSamples) {
+        Calculation(Envelope event, Prior next) { this(event, next, List.of()); }
+    }
     record ShardPosition(String route, String observedShardPrefix) {}
     record Summary(UUID underlying, Instant expiry, String exchange, String segment, Coverage coverage,
                    List<Leg> legs, List<Future> futures, List<ParityForwardCalculator.Band> parity,
@@ -101,16 +107,21 @@ final class ChainCutAnalytics {
                     String authority, Instant eventAt, Instant cutoffAt, Instant knowledgeCut, Instant inputKnownAt,
                     Instant calculatedAt, Instant durablyAvailableAt, String timeMode, String formulaVersion,
                     String calculationConfigHash, String referenceSnapshotId, String topologyEpoch,
-                    String completeness, List<String> reasons, boolean eligibleForPointInTime, Summary payload) {
+                    String completeness, List<String> reasons, boolean eligibleForPointInTime, Summary payload,
+                    List<UUID> expectedContracts, ChainCut.Carry carryEvidence) {
         Envelope superseding(UUID earlier) {
             return new Envelope(schemaVersion, eventType, eventId, logicalKey, revisionId, earlier, authority, eventAt,
                     cutoffAt, knowledgeCut, inputKnownAt, calculatedAt, durablyAvailableAt, timeMode, formulaVersion,
-                    calculationConfigHash, referenceSnapshotId, topologyEpoch, completeness, reasons, eligibleForPointInTime, payload);
+                    calculationConfigHash, referenceSnapshotId, topologyEpoch, completeness, reasons, eligibleForPointInTime,
+                    payload, expectedContracts, carryEvidence);
         }
     }
 
     Calculation calculate(ChainCutCoordinator.Pending active, Instant now, Prior prior, String outputTopic) {
         var cut = active.cut();
+        if (!cut.carry().appliesAt(cut.marketCut(), cut.knowledgeCut())) {
+            return new Calculation(envelope(active, now, "UNKNOWN", List.of("REFERENCE_EXPIRED"), null, outputTopic), null);
+        }
         if (active.conflict()) return new Calculation(unavailable(active, now, outputTopic), null);
         var captures = active.captures().values();
         var spots = captures.stream().map(ChainCut.Capture::spot).filter(Objects::nonNull).distinct().toList();
@@ -197,9 +208,18 @@ final class ChainCutAnalytics {
         if (missingOi != 0 || missingVolume != 0) reasons.add("MISSING_QUANTITY_INPUTS");
         var priorBasis = futures.stream().map(value -> new PriorBasis(value.contract(), value.maturity(), value.contractVersion(),
                 value.basisInrPerUnit(), value.tradedAt(), value.input())).toList();
-        return new Calculation(envelope(active, now, reasons.isEmpty() ? "COMPLETE" : "PARTIAL", List.copyOf(reasons), result, outputTopic),
+        var event = envelope(active, now, reasons.isEmpty() ? "COMPLETE" : "PARTIAL", List.copyOf(reasons), result, outputTopic);
+        var iv = event.eligibleForPointInTime() ? priceResults.stream().map(price ->
+                new com.qfae.volatility.implied.PointInTimeIvHistory.Sample(
+                        new com.qfae.volatility.implied.PointInTimeIvHistory.Cohort(price.option().instrument().canonicalId(),
+                                cut.underlying(), cut.expiry(), price.input().model(), MID, cut.generation(), price.formulaVersion()),
+                        price.option().id(), CutIdentity.id("live-mid-valuation-v1", event.revisionId(), price.option().id()),
+                        price.option().clocks().marketAt(), cut.marketCut(), cut.knowledgeCut(), price.input().strike(),
+                        price.input().time(), price.calibrations().get(MID).inversion())).toList()
+                : List.<com.qfae.volatility.implied.PointInTimeIvHistory.Sample>of();
+        return new Calculation(event,
                 forwardProgress && (!points.isEmpty() || !priorBasis.isEmpty())
-                        ? new Prior(cut.marketCut(), cut.knowledgeCut(), cut.generation(), points, Input.of(spot), priorBasis) : null);
+                        ? new Prior(cut.marketCut(), cut.knowledgeCut(), cut.generation(), points, Input.of(spot), priorBasis) : null, iv);
     }
 
     Envelope unavailable(ChainCutCoordinator.Pending active, Instant now, String outputTopic) {
@@ -211,7 +231,9 @@ final class ChainCutAnalytics {
         var cut = active.cut();
         String key = "CHAIN_ANALYTICS/LIVE/" + cut.scope() + "/" + cut.marketCut() + "/" + cut.knowledgeCut();
         // Input lists are sorted by canonical identity or maturity. Runtime timestamps do not participate.
-        var revision = CutIdentity.revision(key, config, cut, result, completeness, reasons);
+        var members = active.contracts().stream().distinct().sorted().toList();
+        var revision = CutIdentity.id("chain-revision-membership-v1",
+                CutIdentity.revision(key, config, cut, result, completeness, reasons), members);
         var eventId = CutIdentity.id("chain-shadow-event-v2", outputTopic, cut.epoch(), revision);
         var known = new ArrayList<Instant>();
         known.add(cut.carry().knownAt());
@@ -237,7 +259,7 @@ final class ChainCutAnalytics {
         return new Envelope(2, "CHAIN_ANALYTICS", eventId, key, revision, null, "SHADOW", cut.marketCut(), cut.marketCut(),
                 cut.knowledgeCut(), known.stream().max(Instant::compareTo).orElse(null), now, null, "LIVE",
                 BlackScholesFormula.VERSION, config, cut.generation(), cut.epoch(), completeness, reasons,
-                "COMPLETE".equals(completeness), result);
+                "COMPLETE".equals(completeness), result, members, cut.carry());
     }
 
     private static List<AttributionPoint> attributionPoints(BigDecimal atm, List<AlignedOptionValuation.Result> results) {

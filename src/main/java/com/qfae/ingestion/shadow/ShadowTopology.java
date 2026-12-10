@@ -166,6 +166,8 @@ final class ShadowTopology {
                         Serdes.String(), Serdes.ByteArray()), "coordinate-cut-v1")
                 .addStateStore(Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore(ChainCutCoordinator.PRIOR),
                         Serdes.String(), Serdes.ByteArray()), "coordinate-cut-v1")
+                .addStateStore(Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore(LiveIvHistory.STORE),
+                        Serdes.String(), Serdes.ByteArray()), "coordinate-cut-v1")
                 .addStateStore(Stores.windowStoreBuilder(Stores.persistentWindowStore(ChainCutCoordinator.FINISHED,
                         Duration.ofMinutes(5), Duration.ofMillis(1), false), Serdes.String(), Serdes.ByteArray()),
                         "coordinate-cut-v1")

@@ -28,6 +28,8 @@ class ShadowChainProjectionPostgresTest {
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V7__shadow_chain_observations.sql")));
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V8__shadow_chain_supersession.sql")));
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V9__shadow_chain_revision_views.sql")));
+            jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V10__shadow_chain_as_of_reads.sql")));
+            jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V11__shadow_exact_cut_term_structure.sql")));
             var transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
             var topic = "qfae-shadow-fixture.v1.epoch.v2-chain";
             var instrument = new UUID(0, 1);
@@ -67,15 +69,62 @@ class ShadowChainProjectionPostgresTest {
                     jdbc, ShadowFoundationTest.JSON, topic, scope, newer.toString()));
             assertEquals(unavailable, jdbc.queryForObject("SELECT event_id FROM shadow_chain_latest_revision", UUID.class));
             assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM shadow_chain_latest_eligible", Integer.class));
+            String asOf = "SELECT event_id FROM shadow_chain_as_of(?, ?, ?, ?, ?, ?)";
+            assertEquals(replacement, jdbc.queryForObject(asOf, UUID.class, topic + "|" + scope, "fixture-config",
+                    cut.plusSeconds(1).getEpochSecond(), cut.getNano(), cut.getEpochSecond(), cut.getNano()));
+            assertEquals(unavailable, jdbc.queryForObject(asOf, UUID.class, topic + "|" + scope, "fixture-config",
+                    cut.plusSeconds(1).getEpochSecond(), cut.getNano(), cut.plusSeconds(1).getEpochSecond(), cut.getNano()));
+            assertEquals("UNAVAILABLE", jdbc.queryForObject("SELECT status FROM shadow_contract_as_of(?, ?, ?, ?, ?, ?, ?)",
+                    String.class, topic + "|" + scope, "fixture-config", instrument,
+                    cut.plusSeconds(1).getEpochSecond(), cut.getNano(), cut.plusSeconds(1).getEpochSecond(), cut.getNano()));
+            assertTrue(jdbc.queryForList(asOf, UUID.class, topic + "|" + scope, "different-policy",
+                    cut.plusSeconds(1).getEpochSecond(), cut.getNano(), cut.getEpochSecond(), cut.getNano()).isEmpty());
+            var orphan = (com.fasterxml.jackson.databind.node.ObjectNode) ShadowFoundationTest.JSON.readTree(
+                    envelope(new UUID(1, 5), instrument, expires, cut, cut.plusSeconds(6)));
+            orphan.put("supersedesEventId", new UUID(9, 9).toString());
+            assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status ->
+                    ShadowChainProjection.materialize(jdbc, ShadowFoundationTest.JSON, topic, scope, orphan.toString())));
             assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status ->
                     ShadowChainProjection.materialize(jdbc, ShadowFoundationTest.JSON, topic, scope,
                             envelope(latest, instrument, expires, cut.plusSeconds(1), cut.plusSeconds(2)))));
             assertEquals(4, jdbc.queryForObject("SELECT count(*) FROM shadow_chain_observation", Integer.class));
             int benchmark = Integer.getInteger("qfae.chain.projection-benchmark-count", 0);
             if (benchmark != 0) measureProjection(jdbc, transaction, topic, scope, instrument, expires, cut, benchmark);
+            verifyTermStructure(jdbc, topic.replace(".v2-chain", "-term.v2-chain"), instrument, cut, expires);
         } finally {
             source.destroy();
         }
+    }
+
+    private static void verifyTermStructure(JdbcTemplate jdbc, String topic, UUID instrument, Instant cut, Instant expiry) throws Exception {
+        String[] scopes = new String[3];
+        for (int i = 0; i < scopes.length; i++) {
+            var maturity = expiry.plusSeconds(i * 7 * 86400L);
+            scopes[i] = topic + "|" + instrument + "/NSE/TEST/" + maturity;
+            var id = new UUID(3, i + 1);
+            var event = (com.fasterxml.jackson.databind.node.ObjectNode) ShadowFoundationTest.JSON.readTree(
+                    envelope(id, instrument, maturity, cut, cut.plusSeconds(10)));
+            event.put("eligibleForPointInTime", true).put("referenceSnapshotId", "generation").put("formulaVersion", "fixture")
+                    .put("topologyEpoch", "epoch").putObject("carryEvidence").put("rateRef", "fixture-rate");
+            var payload = (com.fasterxml.jackson.databind.node.ObjectNode) event.get("payload");
+            payload.putObject("spotContext").put("observationId", "shared-spot");
+            payload.putObject("localAtm").put("volatility", java.math.BigDecimal.valueOf(20 + i * 5, 2))
+                    .put("variance", java.math.BigDecimal.valueOf(24 + i, 4)).put("origin", "INTERPOLATED");
+            jdbc.update("""
+                    INSERT INTO shadow_chain_observation (event_id, scope, market_second, market_nano, knowledge_second,
+                    knowledge_nano, payload) VALUES (?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
+                    """, id, scopes[i], cut.getEpochSecond(), cut.getNano(), cut.getEpochSecond(), cut.getNano(), event.toString());
+        }
+        String query = "SELECT adjacent_iv_difference FROM shadow_exact_cut_term_structure(?, ?, ?, ?, ?, ?)";
+        assertEquals(java.util.Arrays.asList(null, new java.math.BigDecimal("0.05"), new java.math.BigDecimal("0.05")),
+                jdbc.queryForList(query, java.math.BigDecimal.class, scopes, "fixture-config", cut.getEpochSecond(), cut.getNano(),
+                        cut.getEpochSecond(), cut.getNano()));
+        assertTrue(jdbc.queryForList(query, java.math.BigDecimal.class, scopes, "fixture-config", cut.getEpochSecond(), cut.getNano(),
+                cut.plusSeconds(1).getEpochSecond(), cut.getNano()).isEmpty());
+        jdbc.update("UPDATE shadow_chain_observation SET payload = jsonb_set(payload, '{referenceSnapshotId}', '\"other\"') WHERE event_id = ?",
+                new UUID(3, 3));
+        assertTrue(jdbc.queryForList(query, java.math.BigDecimal.class, scopes, "fixture-config", cut.getEpochSecond(), cut.getNano(),
+                cut.getEpochSecond(), cut.getNano()).isEmpty());
     }
 
     private static void measureProjection(JdbcTemplate jdbc, TransactionTemplate transaction, String topic, String scope,

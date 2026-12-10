@@ -1,5 +1,7 @@
 # Testing and operational acceptance
 
+Prompt 10.1 adds atomic publication preparation checks in `ShadowFoundationTest`, midpoint history admission and restoration checks in `LiveIvHistoryTest`, and real Kafka coverage in `ShadowKafkaRuntimeTest`. The Kafka test commits a partial cut, aborts its eligible replacement after forwarding, proves the replacement invisible to a read-committed consumer, restarts the task, and checks both parent and contract predecessor identities. `ShadowChainProjectionPostgresTest` applies V7–V11 in a disposable schema and checks immutable replay, missing parents, explicit policy/as-of bounds and the exact-cut term-structure read model. Its term-structure cases use seeded SQL evidence. They do not exercise a multi-expiry Kafka scheduler.
+
 ## Batch 4 shadow verification
 
 `ShadowFoundationTest` drives frozen-source-shaped records through journal, routing, shard capture and private v2 work. It covers the unfenced partial path, the automatic quote trigger and overlapping intraday candle correction windows. The isolated `ShadowKafkaRuntimeTest` exercises read-committed delivery and verifies a broker-attested chain through actual topics. `ShadowChainProjectionPostgresTest` applies V7 and V8 in an isolated schema on a disposable loopback `qfae_chain_test` database and verifies duplicate, conflict, delayed and equal-cut superseding writes. Run it with `-Dqfae.chain.projection-test=true -Dqfae.chain.jdbc-url=jdbc:postgresql://127.0.0.1:<port>/qfae_chain_test`. Never target an existing database with that test.

@@ -1,5 +1,6 @@
 package com.qfae.pricing.iv;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.Objects;
 
 public record ImpliedVolatilityResult(
@@ -37,6 +38,7 @@ public record ImpliedVolatilityResult(
         Objects.requireNonNull(status, "status cannot be null");
     }
 
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     public boolean isSuccess() {
         return (status == SolverConvergenceStatus.CONVERGED || status == SolverConvergenceStatus.ZERO_VOL_LIMIT)
                 && impliedVolatility != null && Double.isFinite(impliedVolatility);

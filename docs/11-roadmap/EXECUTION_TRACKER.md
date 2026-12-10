@@ -1,5 +1,30 @@
 # Execution tracker
 
+## Prompt 10.1 independent review remediation
+
+Baseline `0bc4f8db57e5c3153db331f3e70aa8a1cfa2a019`. Batch 4 remains **PARTIALLY IMPLEMENTED**. This phase preserves the separate throughput acceptance gate.
+
+| Finding | Initial review and implementation |
+| --- | --- |
+| IR-25 | CONFIRMED DEFECT. Final chain envelope drives both publications. Same-cut improvement carries parent chain and direct contract predecessor references. |
+| IR-26 | CONFIRMED MISSING REQUIREMENT. A completeness predicate cannot establish correction authority. Candle corrections retain their separately sequenced route. MBDC quote records have no retraction or logical correction revision. Same-cut quote or reference invalidation remains open and must not be inferred from completeness or arrival order. |
+| IR-27 | PARTIALLY IMPLEMENTED. Every expected member gets a contract lifecycle record, including missing legs and chain-wide unavailable. Existing shadow epoch membership is immutable. Cross-epoch membership changes and source-authoritative revocations remain open. |
+| IR-28 | CONFIRMED MISSING REQUIREMENT. Contract evidence now includes input knowledge, cut, epoch and chain revision; exact durable availability stays unknown. Source proof is resolved through the immutable parent. |
+| IR-29 | CONFIRMED MISSING REQUIREMENT. V10 extracts the requested contract from the selected immutable chain. There is no second projection or duplicated payload storage. |
+| IR-30 | PARTIALLY IMPLEMENTED. As-of reads require a policy and retain nanosecond ordering. Ambiguity and missing legs withhold eligibility. External active-policy selection and source-authoritative invalidation remain open. |
+| IR-31 | CONFIRMED MISSING REQUIREMENT. A scope/policy/cut expression index supports as-of reads with a two-head result bound. Large-history query-plan and latency qualification remain open. |
+| IR-32 | PARTIALLY IMPLEMENTED. A cut whose previously known carry evidence has expired yields `REFERENCE_EXPIRED` and unavailable contract records. Active master and calendar reads do not expose historical effective specification revisions or calendar availability. The rate endpoint exposes availability but no approved rate-curve conversion or revision orchestration is integrated. Automatic integration remains open. |
+| IR-33 | PARTIALLY IMPLEMENTED AT BASELINE. Retained candle corrections are routed and recomputed selectively. Normalized tick, OI and volume snapshots lack authoritative logical revision/retraction identifiers. Reference-driven recomputation remains open. |
+| IR-34 | CONFIRMED MISSING REQUIREMENT. Contract outputs include automatic bounded midpoint-IV comparison over a transaction-owned live history. Quote dedup, exact cohort/policy isolation, and rejection of out-of-order cuts are implemented. Backdated quote correction authority remains unavailable. |
+| IR-35 | PARTIALLY IMPLEMENTED. V11 combines existing ATM slices at one exact cut, with one eligible head per expiry and matching model evidence. Runtime cross-expiry scheduling and correction propagation remain open. |
+| IR-36 | REQUIRES UPSTREAM EVIDENCE FOR AUTOMATIC DAILY USE. MBDC's live aggregator excludes ONE_DAY and the schedule read lacks revision availability. The current live path uses attested intraday sessions; daily predecessor automation remains open. |
+| IR-37 | PARTIALLY IMPLEMENTED. Worker rejects duplicate membership and mismatched or future-known context. Isolated retained-prefix proof applies only to the configured cohort. Full attestation failure and membership-change matrix remains open. |
+| IR-38 | PARTIALLY IMPLEMENTED. Isolated Kafka exercised same-cut supersession, duplicate request, abort after chain and contract forwards, read-committed invisibility and recovery, plus existing rebalance fixtures. Abrupt process termination and interrupted projection/restore remain separate runtime checks. |
+
+Publication construction now prepares the bounded byte set before any Kafka forward. V10–V11 are additive and V1–V9 are unchanged. [Temporal and lifecycle contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#contract-lifecycle-and-as-of-reads)
+
+The baseline build passed 163 of 176 tests with 13 skips. The final combined isolated Kafka, load and PostgreSQL build passed 167 of 178 tests with 11 skips. Both builds had zero failures and errors. The three independent numerical oracles matched their saved outputs. The final two-shard smoke submitted 1,000.4 synthetic input records/s and completed 807.9 shard dispositions/s, equivalent to about 404.0 inputs/s for this fixture, with 2.96 s p99 and backlog remaining. That fixture excludes contract and chain analytics throughput qualification.
+
 ## Prompt 10 distributed execution
 
 Starting revision `9bd981bc909c0d1195f3fd3e2353437b0e432d5c`. Batch 4 remains **PARTIALLY IMPLEMENTED**. Isolated Kafka verified contract-local records derived from the committed chain cut, and disposable PostgreSQL verified V9 read views. No production authority change.

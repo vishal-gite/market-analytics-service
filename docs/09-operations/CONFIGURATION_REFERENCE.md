@@ -2,6 +2,8 @@
 
 ## Prompt 9 causal control and live volatility
 
+For the contract lifecycle and live midpoint history, start a fresh shadow epoch. Optional `ivHistory` manifest fields are `lookbackSeconds` (default 1800, maximum 86400), `maxSamples` (default 64, maximum 128), and `minSamples` (default 5, minimum 2). The task owns the history and includes it in the changelog. Use the same manifest policy for all workers in an epoch. Apply V10 and V11 before calling their policy-scoped read functions. Keep the existing publication authority and output ACLs.
+
 Deploy the `v2-contract` topic with the other private cut topics in a fresh shadow epoch. Pin its topic UUID and restrict consumers to the approved shadow namespace. It adds one output record per observed option leg. Apply V9 for the latest-revision and fail-closed eligible SQL views. Query those views by scope and calculation policy ID.
 
 Use a fresh isolated epoch. Pre-create and pin the added epoch topics cut-admit, cut-certified, cut-lifecycle, volatility-work and v2-realized with the same placement partition count and finite retention. Confine certified writes to the attestor and its own task fan-out.

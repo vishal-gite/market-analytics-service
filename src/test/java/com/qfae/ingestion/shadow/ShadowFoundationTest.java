@@ -361,6 +361,19 @@ class ShadowFoundationTest {
             assertThat(event.payload().legs().getFirst().premiums()).anyMatch(p -> p.rawGreeksPerUnit() != null);
             requests.pipeInput(cut.scope(), JSON.writeValueAsBytes(cut), NOW);
             assertThat(output.isEmpty()).isTrue();
+            var expiredCarry = new ChainCut.Carry(0, 0, "fixture-rates", "fixture-yield", START, NOW, START);
+            var expired = new ChainCut(plan.epoch(), SPOT, "NSE", "TEST", expiryInstant,
+                    NOW, NOW, NOW.plusSeconds(10), "test", expiredCarry);
+            // A separate output policy is not invented. An unproven same-cut failure cannot replace the first head.
+            requests.pipeInput(expired.scope(), JSON.writeValueAsBytes(expired), NOW);
+            assertThat(output.isEmpty()).isTrue();
+            var expiredPending = new ChainCutCoordinator.Pending(expired, List.of("fixture"), List.of(CALL, PUT),
+                    new java.util.TreeMap<>(), false, 1);
+            var calculator = new ChainCutAnalytics(new com.qfae.pricing.service.AlignedOptionValuation(
+                    new com.qfae.pricing.iv.BrentImpliedVolatilitySolver(100, 1e-7, .0001, 5)));
+            var unavailable = calculator.calculate(expiredPending, NOW, null, "chain").event();
+            assertThat(unavailable.reasons()).containsExactly("REFERENCE_EXPIRED");
+            assertThat(unavailable.payload()).isNull();
             var lifecycle = driver.createOutputTopic(cutTopics.lifecycle(), keys.deserializer(), bytes.deserializer());
             requests.pipeInput("invalid", new byte[]{1}, NOW);
             var dispositions = new java.util.ArrayList<ShadowTopology.CutLifecycle>();
@@ -370,6 +383,32 @@ class ShadowFoundationTest {
             assertThat(dispositions).extracting(ShadowTopology.CutLifecycle::disposition)
                     .contains("DISPATCHED", "ACCEPTED", "PARTIAL", "REJECTED");
         }
+    }
+
+    @Test
+    void unencodableSecondContractCannotYieldAPartialPublicationSet() {
+        var expiry = EXPIRY.atTime(15, 30).atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant();
+        var cut = new ChainCut("test", SPOT, "NSE", "TEST", expiry, NOW, NOW, NOW.plusSeconds(10), "test",
+                new ChainCut.Carry(0, 0, "fixture-rates", "fixture-yield", START, NOW.plusSeconds(60), START));
+        var pending = new ChainCutCoordinator.Pending(cut, List.of("fixture"), List.of(CALL, PUT),
+                new java.util.TreeMap<>(), true, 1);
+        var analytics = new ChainCutAnalytics(new com.qfae.pricing.service.AlignedOptionValuation(
+                new com.qfae.pricing.iv.BrentImpliedVolatilitySolver(100, 1e-7, .0001, 5)));
+        var event = analytics.unavailable(pending, NOW, "chain");
+        var encoded = new java.util.ArrayList<Object>();
+        assertThatThrownBy(() -> ChainCutCoordinator.prepare(cut.scope(), event, cut, "contract", null, java.util.Map.of(), value -> {
+            encoded.add(value);
+            return new byte[encoded.size() == 3 ? 32 * 1024 + 1 : 1];
+        })).isInstanceOf(IllegalArgumentException.class);
+        assertThat(encoded).hasSize(3);
+        var prepared = ChainCutCoordinator.prepare(cut.scope(), event, cut, "contract", null, java.util.Map.of(), value -> new byte[1]);
+        assertThat(prepared).extracting(ChainCutCoordinator.Publication::sink)
+                .containsExactly("chain-shadow-v2", "contract-shadow-v2", "contract-shadow-v2");
+        assertThat(encoded.subList(1, 3)).allSatisfy(value -> {
+            var contract = (ContractCutObservation) value;
+            assertThat(contract.status()).isEqualTo("UNAVAILABLE");
+            assertThat(contract.eligibleForPointInTime()).isFalse();
+        });
     }
 
     @Test

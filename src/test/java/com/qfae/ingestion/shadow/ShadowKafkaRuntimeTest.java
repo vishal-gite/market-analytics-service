@@ -47,7 +47,20 @@ class ShadowKafkaRuntimeTest {
                 .brokerProperties(Map.of("transaction.state.log.replication.factor", "1", "transaction.state.log.min.isr", "1",
                         "offsets.topic.replication.factor", "1", "group.initial.rebalance.delay.ms", "0",
                         "auto.create.topics.enable", "false"));
-        var metrics = new SimpleMeterRegistry();
+        var abortOnce = new java.util.concurrent.atomic.AtomicBoolean();
+        var metrics = new SimpleMeterRegistry() {
+            @Override protected Counter newCounter(Meter.Id id) {
+                if (id.getName().equals("qfae.shadow.cut.work.lifecycle") && "COMPLETE".equals(id.getTag("disposition"))) {
+                    return new CumulativeCounter(id) {
+                        @Override public void increment(double amount) {
+                            if (abortOnce.compareAndSet(false, true)) throw new IllegalStateException("Abort complete shadow revision");
+                            super.increment(amount);
+                        }
+                    };
+                }
+                return super.newCounter(id);
+            }
+        };
         try {
             startIsolatedBroker(broker);
             var names = new java.util.ArrayList<>(topics.all());
@@ -95,6 +108,21 @@ class ShadowKafkaRuntimeTest {
                     var cut = new ChainCut(plan.epoch(), SPOT, "NSE", "TEST", expiry, NOW, NOW, NOW.plusSeconds(20),
                             "test", new ChainCut.Carry(0, 0, "fixture-rates", "fixture-yield", START,
                             NOW.plusSeconds(60), START));
+                    var destination = new TopicPartition(cutTopics.observations(), 0);
+                    reader.assign(List.of(destination));
+                    reader.seekToBeginning(List.of(destination));
+                    var first = new ChainCut(plan.epoch(), SPOT, "NSE", "TEST", expiry, NOW, NOW, NOW.plusSeconds(19),
+                            "test", cut.carry());
+                    writer.send(new ProducerRecord<>(cutTopics.requests(), 0, NOW.toEpochMilli(),
+                            cut.scope(), JSON.writeValueAsBytes(first))).get();
+                    var initial = new java.util.ArrayList<ChainCutAnalytics.Envelope>();
+                    await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
+                        for (var record : reader.poll(Duration.ofMillis(150))) {
+                            initial.add(JSON.readValue(record.value(), ChainCutAnalytics.Envelope.class));
+                        }
+                        assertThat(initial).hasSize(1);
+                    });
+                    assertThat(initial.getFirst().eligibleForPointInTime()).isFalse();
                     var proofClock = Clock.offset(Clock.systemUTC(), Duration.between(java.time.Instant.now(), NOW.plusMillis(100)));
                     try (var probe = new KafkaConsumer<>(Map.of("bootstrap.servers", servers,
                             "isolation.level", "read_committed", "auto.offset.reset", "none"),
@@ -102,39 +130,64 @@ class ShadowKafkaRuntimeTest {
                         var proof = new BrokerCutAttestor(namespace + "-v1-" + plan.epoch(), ids, proofClock)
                                 .attest(admin, probe, cut, List.of(TICKS), topics);
                         assertThat(proof.fences()).hasSize(4);
-                        writer.send(new ProducerRecord<>(cutTopics.certified(), 0, NOW.toEpochMilli(),
-                                cut.scope(), JSON.writeValueAsBytes(cut.withPrefix(proof)))).get();
+                        byte[] request = JSON.writeValueAsBytes(cut.withPrefix(proof));
+                        for (int i = 0; i < 2; i++) writer.send(new ProducerRecord<>(cutTopics.certified(), 0,
+                                NOW.toEpochMilli(), cut.scope(), request)).get();
                     }
-                    var destination = new TopicPartition(cutTopics.observations(), 0);
                     var lifecycle = new TopicPartition(cutTopics.lifecycle(), 0);
                     var contracts = new TopicPartition(cutTopics.contracts(), 0);
+                    await().atMost(Duration.ofSeconds(35)).until(() -> abortOnce.get()
+                            && "ERROR".equals(runtime.health().getDetails().get("streams")));
+                    reader.assign(List.of(destination, contracts));
+                    reader.seekToBeginning(List.of(destination, contracts));
+                    var committedBeforeRecovery = new java.util.ArrayList<org.apache.kafka.clients.consumer.ConsumerRecord<String, byte[]>>();
+                    await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                        reader.poll(Duration.ofMillis(200)).forEach(committedBeforeRecovery::add);
+                        assertThat(committedBeforeRecovery).hasSize(3);
+                    });
+                    for (var record : committedBeforeRecovery) {
+                        assertThat(JSON.readTree(record.value()).path("eligibleForPointInTime").asBoolean()).isFalse();
+                    }
+                    runtime.stop();
+                    runtime.start();
+                    await().atMost(Duration.ofSeconds(35)).until(() -> runtime.health().getStatus()
+                            .equals(org.springframework.boot.actuate.health.Status.UP));
                     reader.assign(List.of(destination, lifecycle, contracts));
                     reader.seekToBeginning(List.of(destination, lifecycle, contracts));
                     var received = new java.util.ArrayList<ChainCutAnalytics.Envelope>();
-                    var legs = new java.util.HashMap<String, ContractCutObservation>();
+                    var legs = new java.util.HashMap<UUID, ContractCutObservation>();
                     var dispositions = new java.util.ArrayList<ShadowTopology.CutLifecycle>();
                     await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
                         for (var record : reader.poll(Duration.ofMillis(150))) {
                             if (record.topic().equals(cutTopics.lifecycle())) {
                                 dispositions.add(JSON.readValue(record.value(), ShadowTopology.CutLifecycle.class));
                             } else if (record.topic().equals(cutTopics.contracts())) {
-                                assertThat(legs.put(record.key(), JSON.readValue(record.value(), ContractCutObservation.class))).isNull();
+                                var leg = JSON.readValue(record.value(), ContractCutObservation.class);
+                                assertThat(record.key()).isEqualTo(leg.contractId().toString());
+                                assertThat(legs.put(leg.eventId(), leg)).isNull();
                             } else received.add(JSON.readValue(record.value(), ChainCutAnalytics.Envelope.class));
                         }
-                        assertThat(received).as("cut lifecycle %s", dispositions).hasSize(1);
-                        assertThat(legs).containsOnlyKeys(CALL.toString(), PUT.toString());
+                        assertThat(received).as("cut lifecycle %s", dispositions).hasSize(2);
+                        assertThat(legs).hasSize(4);
                     });
-                    assertThat(received.getFirst().payload().observedOiPcr()).isEqualTo("0.5");
-                    assertThat(received.getFirst().payload().coverage().eligible()).isEqualTo(2);
-                    assertThat(received.getFirst().eligibleForPointInTime()).isTrue();
-                    assertThat(received.getFirst().payload().causalPrefix().fences()).hasSize(4);
-                    legs.values().forEach(leg -> {
-                        var chain = received.getFirst();
+                    var chain = received.getLast();
+                    assertThat(chain.supersedesEventId()).isEqualTo(initial.getFirst().eventId());
+                    assertThat(chain.payload().observedOiPcr()).isEqualTo("0.5");
+                    assertThat(chain.payload().coverage().eligible()).isEqualTo(2);
+                    assertThat(chain.eligibleForPointInTime()).isTrue();
+                    assertThat(chain.payload().causalPrefix().fences()).hasSize(4);
+                    legs.values().stream().filter(ContractCutObservation::eligibleForPointInTime).forEach(leg -> {
                         assertThat(leg.chainEventId()).isEqualTo(chain.eventId());
-                        assertThat(leg.eligibleForPointInTime()).isTrue();
+                        assertThat(leg.supersedesChainEventId()).isEqualTo(initial.getFirst().eventId());
+                        var priorLeg = legs.get(leg.supersedesContractEventId());
+                        assertThat(priorLeg).isNotNull();
+                        assertThat(priorLeg.contractId()).isEqualTo(leg.contractId());
+                        assertThat(priorLeg.chainEventId()).isEqualTo(initial.getFirst().eventId());
                         assertThat(leg.contract()).isIn(chain.payload().legs());
                         assertThat(leg.carry()).isEqualTo(cut.carry());
+                        assertThat(leg.ivHistory().status()).isEqualTo("INSUFFICIENT_HISTORY");
                     });
+                    assertThat(legs.values().stream().filter(ContractCutObservation::eligibleForPointInTime)).hasSize(2);
                 } finally {
                     runtime.stop();
                 }

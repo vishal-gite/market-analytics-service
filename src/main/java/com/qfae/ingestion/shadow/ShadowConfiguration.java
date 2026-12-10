@@ -55,7 +55,7 @@ class ShadowConfiguration {
     record Deployment(String epoch, int partitions, BigDecimal strikeBucketWidth,
                       List<RoutingPlan.Placement> placements, ReferenceSnapshot.Manifest references,
                       Map<String, String> topicIds, List<ChainCut.Automatic> autoCuts,
-                      List<VolatilityCutWork.Policy> volatilityWindows) {}
+                      List<VolatilityCutWork.Policy> volatilityWindows, LiveIvHistory.Policy ivHistory) {}
 
     static ObjectMapper codec(ObjectMapper base) {
         return base.copy()
@@ -87,14 +87,15 @@ class ShadowConfiguration {
         String fingerprint = MbdcObservationDecoder.digest(json.writeValueAsBytes(List.of(
                 "source-event-dedup-v3", MbdcObservationDecoder.digest(manifest), settings.quoteHistory(), settings.dedupRetention().toMillis(),
                 settings.sourceTopics().stream().sorted().toList())));
-        if (cutsEnabled) fingerprint = MbdcObservationDecoder.digest((fingerprint + "|chain-cuts-v3|" + causalEnabled
+        if (cutsEnabled) fingerprint = MbdcObservationDecoder.digest((fingerprint + "|chain-cuts-v4|" + causalEnabled
                 + "|" + CutIdentity.hash(solver.numericalPolicy()))
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var builder = new ShadowTopology(json, references, routing, topics, Clock.systemUTC(), metrics,
                 fingerprint, settings.quoteHistory(), settings.dedupRetention());
         var sourceTopics = settings.sourceTopics().toArray(String[]::new);
         var additional = cutsEnabled ? ShadowTopology.CutTopics.from(settings.namespace(), config.epoch()) : null;
-        Topology topology = cutsEnabled ? builder.buildCuts(additional, new ChainCutCoordinator(new AlignedOptionValuation(solver)),
+        Topology topology = cutsEnabled ? builder.buildCuts(additional, new ChainCutCoordinator(new AlignedOptionValuation(solver),
+                        config.ivHistory() == null ? LiveIvHistory.DEFAULT : config.ivHistory()),
                 config.autoCuts() == null ? List.of() : config.autoCuts(),
                 config.volatilityWindows() == null ? List.of() : config.volatilityWindows(), causalEnabled, sourceTopics)
                 : builder.build(sourceTopics);

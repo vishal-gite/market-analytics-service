@@ -1,5 +1,7 @@
 # Service 2 implementation roadmap
 
+Prompt 11 traceability queue includes futures rollover and expiry-wise OI migration, price/OI classifications, the ATM straddle implied-move proxy, horizon-matched IV and realized volatility, volatility risk-premium proxies, expiry-sensitive repricing and joint spot/volatility/time scenarios, volume profile, and eligible participant positioning. Reconcile each with source evidence and existing deterministic scope before implementation. Cost-aware strategy evaluation, risk of ruin, and independent abstention belong to downstream strategy and risk services.
+
 Prompt 7 establishes caller-owned Batch 3 calculations. Coherent chain scheduling and archival/reprocessing remain in their subsequent approved batches. [Requirement ledger](../11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3)
 
 Batch 2 numerical evidence and remaining handoff gates are tracked in the [execution tracker](../11-roadmap/EXECUTION_TRACKER.md#batch-2-numerical-implementation). Subsequent work requires separate authorization.
