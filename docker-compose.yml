@@ -1,28 +1,29 @@
+name: qfae
 services:
-  market-analytics:
+  qfae:
     build:
       context: .
-    image: market-analytics-service:latest
+    image: qfae:latest
     ports:
-      - "${ANALYTICS_PORT:-8082}:8082"
+      - "${QFAE_PORT:-8082}:8082"
     environment:
       SERVER_PORT: 8082
-      LOG_SERVICE: S2
-      LOG_FILE_DIRECTORY: /var/log/market-analytics
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      APP_ENVIRONMENT: ${APP_ENVIRONMENT:-production}
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/market_analytics
-      SPRING_DATASOURCE_USERNAME: market_analytics
-      SPRING_DATASOURCE_PASSWORD: ${ANALYTICS_DB_PASSWORD:?Set ANALYTICS_DB_PASSWORD in the Service 2 environment file}
+      QFAE_LOG_SERVICE: QFAE
+      QFAE_LOG_FILE_DIRECTORY: /var/log/qfae
+      QFAE_LOG_LEVEL: ${QFAE_LOG_LEVEL:-INFO}
+      QFAE_APP_ENVIRONMENT: ${QFAE_APP_ENVIRONMENT:-production}
+      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-jdbc:postgresql://postgres:5432/qfae}
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:-qfae}
+      SPRING_DATASOURCE_PASSWORD: ${QFAE_DB_PASSWORD:?Set QFAE_DB_PASSWORD in the Service 2 environment file}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Load REDIS_PASSWORD from the existing Service 1 environment file}
-      MARKET_DATA_BASE_URL: ${MARKET_DATA_BASE_URL:-http://app:8080}
-      SERVICE1_API_TOKEN: ${SERVICE1_API_TOKEN:?Set the same operator-provided Service 1 REST token in both services' .env files}
+      QFAE_MARKET_DATA_BASE_URL: ${QFAE_MARKET_DATA_BASE_URL:-http://app:8080}
+      QFAE_SERVICE1_API_TOKEN: ${QFAE_SERVICE1_API_TOKEN:?Set the same operator-provided Service 1 REST token in both services' .env files}
     restart: unless-stopped
     volumes:
-      - "${ANALYTICS_LOG_DIR:-./logs/s2}:/var/log/market-analytics"
+      - "${QFAE_LOG_DIR:-./logs/qfae}:/var/log/qfae"
     networks:
       - market-data
 

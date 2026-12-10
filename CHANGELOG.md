@@ -1,5 +1,10 @@
 # Changelog
 
+## QFAE technical identity
+
+- Adopt `com.qfae`, `QfaeApplication`, canonical Maven and Spring identities, and the `qfae` container and operational namespaces.
+- Require audited serving offsets for the new Kafka group. Keep analytical payload contracts and existing Flyway migration files stable while documenting the deployment cutover.
+
 ## Batch 4 causal shadow analytics
 
 - Attest retained Kafka source prefixes through journal, context and shard processing. Record explicit lifecycle outcomes and keep incomplete cuts ineligible.
@@ -15,7 +20,7 @@
 
 ## Prompt 7.2 product identity
 
-- Adopt Quantitative Financial Analytics Engine (QFAE) as the official Service 2 identity and retain existing technical identifiers.
+- Adopt Quantitative Financial Analytics Engine (QFAE) as the official Service 2 product identity.
 
 ## Prompt 6 and 7 adversarial review
 

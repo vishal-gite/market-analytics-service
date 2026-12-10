@@ -16,7 +16,7 @@ The shared Windows host location is
 | Service | Host directory | Container directory |
 |---|---|---|
 | S1 | `...\market-platform-logs\s1` | `/var/log/market-data` |
-| S2 | `...\market-platform-logs\s2` | `/var/log/market-analytics` |
+| QFAE | `...\market-platform-logs\qfae` | `/var/log/qfae` |
 | S3 | `...\market-platform-logs\s3` | `/var/log/feature-engineering` |
 
 Each Compose file bind-mounts its service directory. Removing or recreating a
@@ -49,7 +49,7 @@ child span while retaining the decimal trace ID. This S2 persistence requires
 the new `V6__durable_w3c_trace_context.sql` migration, which has not been
 applied to any database. S3 extracts decimal and W3C Kafka context and also
 supports incoming HTTP `traceparent`; its in-process retries retain trace
-identity. No complete S1-to-S2-to-S3 trace has yet been demonstrated.
+identity. No complete S1-to-QFAE-to-S3 trace has yet been demonstrated.
 
 Incoming decimal trace IDs are accepted only when they match `[0-9]{10}`.
 Invalid/missing values are replaced at the relevant ingestion boundary.
@@ -81,7 +81,7 @@ logs.
   drop queued file events while stdout continues. S3 writes through standard
   logging handlers; logging errors are sent through the logging error path and
   do not intentionally terminate the app.
-- `LOG_LEVEL` controls all three services, defaulting to `INFO`. Lower
+- `QFAE_LOG_LEVEL` controls all three services, defaulting to `INFO`. Lower
   verbosity to `WARN` in noisy environments; use `DEBUG` only for diagnosis.
 - Compose configuration was validated without starting containers. S2
   validation required a temporary, command-local placeholder for the required
@@ -138,7 +138,7 @@ were not tested because no container lifecycle operation was performed.
   container.
 - S1/S2 source and focused tests cover W3C Kafka propagation; S2 durable
   outbox/trigger records retain the W3C context. No single isolated
-  S1-to-S2-to-S3 test has demonstrated one trace ID through all three
+  S1-to-QFAE-to-S3 test has demonstrated one trace ID through all three
   implementations. No cross-service JSON log sequence, Docker stdout/file
   equality check, host-file survival test, or runtime trace is claimed.
 
@@ -157,7 +157,7 @@ Kafka record; S2 creates a child context and publishes Kafka headers; S3
 preserves the inbound context through its handler retry and exposes
 `traceId`/`spanId`/`parentSpanId` in captured retry logs. The synthetic parent
 span `0123456789abcdef` is checked in the S2 and S3 tests. These are separate
-tests, not a single S1-to-Kafka-to-S2-to-Kafka-to-S3 execution, so they do not
+tests, not a single S1-to-Kafka-to-QFAE-to-Kafka-to-S3 execution, so they do not
 prove end-to-end continuity or recovered S2 durable retry behavior.
 
 S2's full Maven suite includes a Spring context test whose defaults point to

@@ -1,13 +1,13 @@
 # 04 Service 2 initial understanding
 
-**SOURCE VERIFIED** — Maven artifact `market-analytics-service:0.0.1-SNAPSHOT`, Java 21 and Spring Boot 3.3.2. The extracted workspace has no Git metadata. Its commit, remote and branch are unavailable. Counted 199 production Java files with 22,905 physical lines (including blanks and comments), 46 test Java files and six Flyway migrations through V6. See [POM](../../pom.xml) and [configuration](../../src/main/resources/application.yaml).
+**SOURCE VERIFIED** — Maven artifact `quantitative-financial-analytics-engine:0.0.1-SNAPSHOT`, Java 21 and Spring Boot 3.3.2. The extracted workspace has no Git metadata. Its commit, remote and branch are unavailable. Counted 199 production Java files with 22,905 physical lines (including blanks and comments), 46 test Java files and six Flyway migrations through V6. See [POM](../../pom.xml) and [configuration](../../src/main/resources/application.yaml).
 
 | Area | Existing structure and behavior |
 | --- | --- |
-| Entry points | `MarketAnalyticsServiceApplication`, Kafka listeners, scheduled trigger/outbox recovery and `AnalyticsController`. REST includes underlying, chain, liquidity and health reads, option processing and explicit chain/liquidity publication. |
+| Entry points | `QfaeApplication`, Kafka listeners, scheduled trigger/outbox recovery and `AnalyticsController`. REST includes underlying, chain, liquidity and health reads, option processing and explicit chain/liquidity publication. |
 | Input and state | `ingestion` handles S1 JSON envelopes, system and quality payloads, deduplication, manual acknowledgment and invalid-event handling. `instrument` builds a token-oriented registry from S1 active master, chain and expiry data, and calls calendar and expiry resolution. `marketstate`, `synchronization` and `quality` keep local/Redis state and evaluate ordering, completeness, timestamp skew and freshness. |
 | Analytics | `pricing` contains BSM, Black-76, bounds and Brent IV; `greeks` has primary sensitivities and convention handling. `volatility` contains OHLC-based estimators, smile/skew, term structure, percentile and regime components. `optionchain`, `futures` and `liquidity` contain OI/PCR/Max Pain, basis/carry and spread/depth/microprice components. Class presence establishes implementation surface; production entry-point coverage varies. |
-| Persistence and publication | `analytics.trigger` combines a bounded/coalescing local worker with V4 durable pending-work storage and recovery. `publishing` persists analytic snapshots and outbox rows in a JDBC transaction; Redis maintains latest values and the scheduled Kafka publisher marks completion after acknowledgment. V1 creates analytic schema, V2 outbox, V3 provenance/quality, V4 trigger work and V5–V6 trace persistence. |
+| Persistence and publication | `qfae.trigger` combines a bounded/coalescing local worker with V4 durable pending-work storage and recovery. `publishing` persists analytic snapshots and outbox rows in a JDBC transaction; Redis maintains latest values and the scheduled Kafka publisher marks completion after acknowledgment. V1 creates analytic schema, V2 outbox, V3 provenance/quality, V4 trigger work and V5–V6 trace persistence. |
 
 ### Integration seams
 

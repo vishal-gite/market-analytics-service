@@ -6,7 +6,7 @@
 
 ## Executive summary
 
-The current data shows substantial storage and write activity, but it does not isolate a single SQL bottleneck. `market_analytics` holds a large S3 event ledger and S2 outbox; S3's end-to-end persistence histogram averages 21.864 ms, and S3 is close to its memory limit with Kafka backlog. PostgreSQL CPU was about 54-59% during a short sample. Neither evidence nor current SQL instrumentation identifies how much of the S3 persistence interval is connection acquisition, SQL execution, or commit.
+The current data shows substantial storage and write activity, but it does not isolate a single SQL bottleneck. `qfae` holds a large S3 event ledger and S2 outbox; S3's end-to-end persistence histogram averages 21.864 ms, and S3 is close to its memory limit with Kafka backlog. PostgreSQL CPU was about 54-59% during a short sample. Neither evidence nor current SQL instrumentation identifies how much of the S3 persistence interval is connection acquisition, SQL execution, or commit.
 
 **Do not change pool sizes, indexes, retention, compression, or write strategy from these aggregate observations alone.** Profile in isolation first. No database or Redis data was changed.
 
@@ -15,7 +15,7 @@ The current data shows substantial storage and write activity, but it does not i
 | Database | Logical owner | Principal tables |
 |---|---|---|
 | `market_data_db` | S1 | `market_ticks`, `market_candles_1m`, correction, instrument/derivative, historical backfill and recovery records |
-| `market_analytics` | S2 and S3 | S2 analytics snapshot hypertables, `analytics_outbox`, `analytics_trigger_work`; S3 `feature_engineering_ingested_events`, `feature_engineering_latest_snapshots` |
+| `qfae` | S2 and S3 | S2 analytics snapshot hypertables, `analytics_outbox`, `analytics_trigger_work`; S3 `feature_engineering_ingested_events`, `feature_engineering_latest_snapshots` |
 
 S1 migrations create hypertables for ticks and 1m candles (`src/main/resources/db/migration/V1__initial_schema.sql:25-42,74-90`). Tick primary key is `(time,instrument_token,tick_id)`; candle key is `(bucket,instrument_token,timeframe)`. Historical provenance uses `LIVE`/`HISTORICAL` data-source values (`V7__historical_candle_provenance.sql:2-23`). Historical upsert has an explicit provenance conflict condition (`historical/repository/JdbcHistoricalBackfillRepository.java:282-303`); preserve and test its precedence when adding a provider.
 
@@ -27,7 +27,7 @@ S3 migration `migrations/001_live_feature_storage.sql:1-38` defines the event le
 
 ### Table sizes and write indicators
 
-Observed in `market_analytics`:
+Observed in `qfae`:
 
 | Relation | Approximate size | Tuple/stat observation |
 |---|---:|---|
@@ -62,9 +62,9 @@ Observed settings:
 - `track_io_timing=off`
 - autovacuum enabled
 
-Database cache-hit counters were 98.53% for `market_data_db` and 99.93% for `market_analytics`. `market_analytics` showed about 102 GiB cumulative temporary-file bytes. These counters have no confirmed reset/window and do not identify the query or workload responsible. PostgreSQL extensions included TimescaleDB 2.31.0 and Toolkit 1.26.0; `pg_stat_statements` was not installed.
+Database cache-hit counters were 98.53% for `market_data_db` and 99.93% for `qfae`. `qfae` showed about 102 GiB cumulative temporary-file bytes. These counters have no confirmed reset/window and do not identify the query or workload responsible. PostgreSQL extensions included TimescaleDB 2.31.0 and Toolkit 1.26.0; `pg_stat_statements` was not installed.
 
-Current connections included roughly ten idle application connections per database and one `idle in transaction` session in `market_analytics` at the sample instant. This snapshot does not prove a persistent leak or connection bottleneck. Four cumulative deadlocks were reported for `market_data_db` and zero for `market_analytics`; no statement-level attribution was available. A separate single CPU sample reached 86.6% for PostgreSQL, followed by 54-59% samples; this variability is why the report does not treat the short sample as a sustained utilization measure.
+Current connections included roughly ten idle application connections per database and one `idle in transaction` session in `qfae` at the sample instant. This snapshot does not prove a persistent leak or connection bottleneck. Four cumulative deadlocks were reported for `market_data_db` and zero for `qfae`; no statement-level attribution was available. A separate single CPU sample reached 86.6% for PostgreSQL, followed by 54-59% samples; this variability is why the report does not treat the short sample as a sustained utilization measure.
 
 ## Write path and observed latency
 
@@ -100,7 +100,7 @@ Current connections included roughly ten idle application connections per databa
 | Table/index growth | relation sizes and cumulative tuple stats | No time-series delta; tuple counts are estimates |
 | Connection saturation | point-in-time connection states and S1 Hikari gauges | Not a sampled time series; one idle transaction is transient until proven otherwise |
 | Cache efficiency | cumulative database block hit ratios | No known counter reset/window or query attribution |
-| Temporary I/O | `market_analytics` cumulative 102 GiB temp bytes | No responsible query or time window |
+| Temporary I/O | `qfae` cumulative 102 GiB temp bytes | No responsible query or time window |
 | Retention/compression | Timescale hypertable/job views and migrations | No configured data retention/compression policy observed |
 
 ## Conclusions and safe next actions

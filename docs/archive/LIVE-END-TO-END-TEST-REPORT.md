@@ -15,7 +15,7 @@
 | Component | Runtime identity | Status / readiness |
 |---|---|---|
 | Service 1 | `market-data-service:latest`, container `e29e5c5ac95a`, version `1.0.0-SNAPSHOT` | Container running; Kite WebSocket `CONNECTED`; `/actuator/health` returned HTTP 503 / `DOWN`. Readiness and liveness subgroup endpoints returned 404. No Docker health status was configured/reported. |
-| Service 2 | `market-analytics-service:latest`, container `b5fc3bff71b2`, version `0.0.1-SNAPSHOT` | Container running and Docker healthy; `/actuator/health/readiness` was UP. It had 23 prior restarts; none were initiated during this validation. |
+| Service 2 | `qfae:latest`, container `b5fc3bff71b2`, version `0.0.1-SNAPSHOT` | Container running and Docker healthy; `/actuator/health/readiness` was UP. It had 23 prior restarts; none were initiated during this validation. |
 | PostgreSQL | `timescale/timescaledb-ha:pg16`, container `9ebcbc28921d` | Running and healthy. |
 | Redis | `redis:7-alpine`, container `d605f9fbba17` | Running and healthy. |
 | Kafka | `apache/kafka:3.9.0`, container `68944d88468f` | Running and healthy. |

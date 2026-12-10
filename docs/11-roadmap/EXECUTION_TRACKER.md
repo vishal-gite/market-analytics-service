@@ -1,5 +1,13 @@
 # Execution tracker
 
+## QFAE technical identity migration
+
+Prompt 9.1 starts from `b181864bb00b11c7a9dd80f20a0fdd944bc67ac3`. It migrates the Java source and test packages, application entry point, Maven and Spring identities, deployment, service-owned configuration and observability, Kafka groups and shadow namespaces, and Redis key prefixes. Domain payload schemas, MBDC topic names, mathematical kernels and V1–V8 migration files retain their contracts. Batch 4 implementation and acceptance status are unchanged by this work.
+
+External deployment migration remains pending. Serving requires audited offsets, an exclusive writer and the existing database continuity checks. Shadow bootstrap requires a fresh isolated epoch and pinned topics. The owner controls repository hosting and production activation. [Deployment runbook](../09-operations/CONFIGURATION_REFERENCE.md#service-identity-and-compatibility)
+
+Verification on Java 21 used `mvn -o clean verify` with isolated Kafka followed by `mvn -o verify` with isolated Kafka, the broker load fixture and PostgreSQL V7/V8 projection enabled. The combined run found 176 tests, passed 165, skipped 11 and recorded zero failures or errors. The three Decimal oracles matched the Prompt 9 reference outputs. Docker Compose resolved service `qfae` and image `qfae:latest`. The built image reported liveness `UP` with networking disconnected. Working source, archived documents and application JAR entries passed the obsolete-identity scan. This is isolated verification rather than a production deployment or performance acceptance result.
+
 ## Prompt 9 causal Batch 4 work
 
 Starting QFAE revision `ff19818e0ab6a22d4883cb80839fd6d19b09987b`; frozen MBDC `b71d687e99ec9f610468795cbdced3d20a46358e`. Baseline offline Maven with isolated Kafka and legacy fan-out load discovered 172 tests, passed 160 and skipped 12. The baseline fixture submitted 999.5 ticks/s and completed 486.2 shard dispositions/s with two-shard fan-out and 6.73 s p99 visibility.
@@ -72,9 +80,9 @@ Final Maven verification with the isolated Kafka, load and V7 PostgreSQL opt-ins
 
 ## Prompt 7.2 product rename
 
-The owner approved renaming Market Analytics Service to Quantitative Financial Analytics Engine (QFAE), Service 2. The rename covers root documentation, architecture diagrams, the mathematical specification introduction, AI onboarding, the operations compatibility inventory and the Maven description. Find the exact publication revision in the [tracker history](https://github.com/vishal-gite/market-analytics-service/commits/main/?path=docs%2F11-roadmap%2FEXECUTION_TRACKER.md).
+The owner approved the Quantitative Financial Analytics Engine (QFAE) product identity for Service 2. This milestone updated documentation and display metadata.
 
-[Technical identifiers](../09-operations/CONFIGURATION_REFERENCE.md#service-identity-and-compatibility) retain their values to preserve compatibility. **Batch 4 remains NOT STARTED.** Automatic reference refresh, coordinated source progress, coherent chain scheduling, shard-to-calculation integration, revision-pinned historical processing, durable topic and changelog attestation, shared-broker interruption, hard-process termination and fencing, sustained throughput and tail-latency acceptance, and authority cutover remain open. The rename provides no closure evidence for IR-08 through IR-14.
+**Batch 4 had yet to start at this milestone.** Automatic reference refresh, coordinated source progress, coherent chain scheduling, shard-to-calculation integration, revision-pinned historical processing, durable topic and changelog attestation, shared-broker interruption, hard-process termination and fencing, sustained throughput and tail-latency acceptance, and authority cutover remain open. The rename provides no closure evidence for IR-08 through IR-14.
 
 Baseline and rename builds both passed offline Maven verification with 165 discovered, 151 passed, 14 opt-in skips, and zero failures or errors. Both numerical oracle outputs were byte-identical. Diagram checks confirmed that only quoted labels changed.
 
@@ -210,4 +218,4 @@ Current implementation includes the legacy analytical pipeline and the opt-in Ba
 
 ## Review baseline verification
 
-Offline Maven verification on an isolated source copy with Java 21 and Maven 3.9.12 completed successfully with 127 tests, zero failures, zero errors and eight skips. Live broker and opt-in PostgreSQL paths were not enabled. The initial run on the shared default log directory had one Logback rollover error in the embedded Kafka test; using a fresh `LOG_FILE_DIRECTORY` resolved it without code changes. This is build and local-fixture evidence, not a deployed end-to-end or performance acceptance result.
+Offline Maven verification on an isolated source copy with Java 21 and Maven 3.9.12 completed successfully with 127 tests, zero failures, zero errors and eight skips. Live broker and opt-in PostgreSQL paths were not enabled. The initial run on the shared default log directory had one Logback rollover error in the embedded Kafka test; using a fresh `QFAE_LOG_FILE_DIRECTORY` resolved it without code changes. This is build and local-fixture evidence, not a deployed end-to-end or performance acceptance result.

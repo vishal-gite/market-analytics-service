@@ -1,6 +1,6 @@
 # Service 2 engineering instructions
 
-This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2. Retain existing technical identifiers for compatibility.
+This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2. Use the canonical QFAE identifiers and follow the deployment migration runbook for stateful resources.
 
 Read [README](README.md), then the sequence in [AI onboarding](docs/12-ai-enablement/AI_ONBOARDING.md). Use the [execution tracker](docs/11-roadmap/EXECUTION_TRACKER.md) to identify the authorized batch. A readiness verdict or proposed ADR does not authorize implementation.
 

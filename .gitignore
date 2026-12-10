@@ -66,4 +66,4 @@ logs/
 /data/
 /exports/
 /benchmark-output/
-/.s2-streams/
+/.qfae-streams/

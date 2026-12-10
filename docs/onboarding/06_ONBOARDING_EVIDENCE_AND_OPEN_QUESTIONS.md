@@ -5,7 +5,7 @@
 | Input | Evidence state |
 | --- | --- |
 | MBDC | **SOURCE VERIFIED** — local Git tree at `b71d687e99ec9f610468795cbdced3d20a46358e`, corroborated by Git remote HEAD. Read tracked objects at the frozen commit. |
-| Service 2 | **SOURCE VERIFIED** — extracted `market-analytics-service` tree. Commit and Git status **UNAVAILABLE**. Inventory and current behavior are based on that tree. |
+| Service 2 | **SOURCE VERIFIED** — extracted `quantitative-financial-analytics-engine` tree. Commit and Git status **UNAVAILABLE**. Inventory and current behavior are based on that tree. |
 | Service 3 | **SOURCE VERIFIED** for local entry point and Python packaging, **DOCUMENTED** for broader feature and dataset workflows. Reviewed `feature-engineering/README.md`, `pyproject.toml` and `app/main.py` as read-only context. No Git metadata was present. |
 | Freeze ZIP | **UNAVAILABLE** — exact filename `MBDC_FINAL_DEVELOPMENT_FREEZE_EVIDENCE_20261209_235453.zip` was not found in the workspace or checked local project and document locations. Its final hash file, execution verdict, change/commit lists, copies of contract/status docs and test logs could not be independently cross-checked. Used frozen repo records as **REPORTED TEST EVIDENCE**. |
 | Runtime | **UNVERIFIED** for this onboarding. No tests, broker activity, infrastructure or historical jobs were run. Earlier reports have scope and revision limits. |

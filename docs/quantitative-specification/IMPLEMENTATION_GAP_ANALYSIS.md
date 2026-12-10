@@ -4,7 +4,7 @@ The historical source rows below are preserved for comparison. The adversarial r
 
 Batch 2 supersedes the original source findings for volatility floors, rounded bounds, solver convergence, masked failed repricing, negative CDF tails and higher derivatives. See [Batch 2 traceability](../11-roadmap/EXECUTION_TRACKER.md#batch-2-numerical-implementation). Live reference and coordination gates remain separate.
 
-Source inspections use `src/main/java/com/marketanalytics` and `src/test/java/com/marketanalytics`. This audit verified formulas and counterexamples independently. It did not run the production test suite or test the live deployment. [Existing S2 baseline](../onboarding/04_SERVICE_2_INITIAL_UNDERSTANDING.md) · [Integrated dependency evidence](../integration-audit/07_SERVICE_2_INTEGRATION_GAP_REGISTER.md).
+Source inspections use `src/main/java/com/qfae` and `src/test/java/com/qfae`. This audit verified formulas and counterexamples independently. It did not run the production test suite or test the live deployment. [Existing S2 baseline](../onboarding/04_SERVICE_2_INITIAL_UNDERSTANDING.md) · [Integrated dependency evidence](../integration-audit/07_SERVICE_2_INTEGRATION_GAP_REGISTER.md).
 
 | Component / method | Verified source and consequence | Disposition |
 | --- | --- | --- |

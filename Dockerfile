@@ -10,7 +10,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home app
 WORKDIR /app
-COPY --from=build /workspace/target/market-analytics-service-0.0.1-SNAPSHOT.jar app.jar
+COPY --from=build /workspace/target/quantitative-financial-analytics-engine-0.0.1-SNAPSHOT.jar app.jar
 USER 10001
 EXPOSE 8082
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

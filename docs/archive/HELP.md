@@ -3,7 +3,7 @@
 > Historical evidence. For current behavior and the proposed design, see the [documentation index](../README.md).
 The following was discovered as part of building this project:
 
-* The original package name 'com.marketanalytics.market-analytics-service' is invalid and this project uses 'com.marketanalytics.market_analytics_service' instead.
+* QFAE uses Java base package `com.qfae`.
 
 # Getting Started
 

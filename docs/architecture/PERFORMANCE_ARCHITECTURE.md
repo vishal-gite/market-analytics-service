@@ -43,7 +43,7 @@ The final isolated Kafka fixture submitted 2,000 ticks at 999.6/s. It committed 
 
 ## Prompt 7 bounded calculation harness
 
-Run `mvn -o -Dtest=PointInTimeVolatilityTest,PointInTimeSurfaceTest -Ds2.batch3.benchmark=true test`. The harness warms each of three workloads for 1,500 calls, samples 2,000 calls on one HotSpot thread and measures thread allocation. The realized test includes slot indexing and revision selection for 60 completed bars. The surface tests construct and diagnose slices at 10 and 100 strikes from precomputed quote valuations. They exclude IV inversion and downstream scheduling.
+Run `mvn -o -Dtest=PointInTimeVolatilityTest,PointInTimeSurfaceTest -Dqfae.batch3.benchmark=true test`. The harness warms each of three workloads for 1,500 calls, samples 2,000 calls on one HotSpot thread and measures thread allocation. The realized test includes slot indexing and revision selection for 60 completed bars. The surface tests construct and diagnose slices at 10 and 100 strikes from precomputed quote valuations. They exclude IV inversion and downstream scheduling.
 
 The shadow load counts every committed shard disposition. Source-UUID repartitioning can send an older quote behind newer updates for the same instrument. The test now quantifies quotes outside the retained window separately. Sustained arrival and tail-latency service gates remain open.
 
@@ -59,7 +59,7 @@ The final isolated shadow run submitted 995 observations/s and committed all 4,0
 
 ## Batch 2 local numerical benchmark
 
-Run `mvn -o -Dtest=EuropeanKernelLoadTest -Ds2.batch2.benchmark=true test`. Java 21.0.9 HotSpot on Windows, Intel i7-1355U, one measured thread, default Surefire JVM settings. The mixed set contains 512 prepared call/put BSM and Black-76 inputs, varied strikes and vols, and ordinary and intraday maturities. Each workload uses 600 warm-up groups and 600 timed groups. Allocation is measured with the JVM thread counter. Timings cover groups and include nested model work. The three-IV workload counts one group of three inversions as one operation.
+Run `mvn -o -Dtest=EuropeanKernelLoadTest -Dqfae.batch2.benchmark=true test`. Java 21.0.9 HotSpot on Windows, Intel i7-1355U, one measured thread, default Surefire JVM settings. The mixed set contains 512 prepared call/put BSM and Black-76 inputs, varied strikes and vols, and ordinary and intraday maturities. Each workload uses 600 warm-up groups and 600 timed groups. Allocation is measured with the JVM thread counter. Timings cover groups and include nested model work. The three-IV workload counts one group of three inversions as one operation.
 
 | Workload | Ops/s | Group size | Group p50/p99 microseconds | Allocated bytes/op |
 | --- | ---: | ---: | ---: | ---: |
@@ -93,7 +93,7 @@ The final combined regression repeated the 1,000/s case at 999.7 submissions/s a
 
 **MEASURED, isolated fixture.** On Windows and Java 21.0.9 with an Intel i7-1355U (10 cores, 12 logical processors, 15.7 GiB RAM), the opt-in runtime used one embedded Kafka 3.7.1 broker at RF1 and two Streams threads to handle 2,000 synthetic spot observations on one hot input partition with fan-out to two shard partitions. Submission was 999 events/s. All 2,000 journal and 4,000 shard-progress records arrived with zero unexpected dispositions. The drain-inclusive shard-progress rate was 357/s, equivalent to about 178 fully fanned-out observations/s. The mean wire sizes were 841 bytes for the source and 1,613 for the journal. Submission to read-committed visibility on both shards measured p50 8.61 s, p95 9.06 s, p99 9.22 s, p99.9 9.23 s and max 9.24 s. Aggregate JVM CPU time including broker was 69.8 s. The workload drained with backlog and fell short of sustained processing at the arrival rate.
 
-The first trial exposed full-quote-history serialization on every update. The revised owner writes one bounded per-observation row and evicts the oldest row when necessary. The measurements above use the revised storage layout. Test warm-up and broker/processor resource sharing limit cross-run comparisons. [Load test](../../src/test/java/com/marketanalytics/ingestion/shadow/ShadowLoadTest.java)
+The first trial exposed full-quote-history serialization on every update. The revised owner writes one bounded per-observation row and evicts the oldest row when necessary. The measurements above use the revised storage layout. Test warm-up and broker/processor resource sharing limit cross-run comparisons. [Load test](../../src/test/java/com/qfae/ingestion/shadow/ShadowLoadTest.java)
 
 **NOT VERIFIED.** Sustained capacity, larger bursts, pure processor latency, heap/off-heap/disk growth, broker transaction overhead, changelog amplification, restore distributions and shared broker overhead remain open. Run the benchmark independently before choosing buffer, retention or scale settings. No financial kernel runs in this workload.
 

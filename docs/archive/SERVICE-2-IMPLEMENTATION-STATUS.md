@@ -25,17 +25,17 @@ The normalized tick handler now submits work only after a resolved market-state 
 
 | Environment setting | Default | Meaning |
 |---|---:|---|
-| `ANALYTICS_TRIGGER_ENABLED` | `true` | Master enable switch |
-| `ANALYTICS_TRIGGER_UNDERLYING_TICK_ENABLED` / `ANALYTICS_TRIGGER_OPTION_TICK_ENABLED` / `ANALYTICS_TRIGGER_FUTURES_TICK_ENABLED` | `true` each | Per-category routing switches |
-| `ANALYTICS_TRIGGER_STARTUP_RECOVERY_ENABLED` | `true` | Requeue eligible contracts from recovered fresh Redis market state |
-| `ANALYTICS_TRIGGER_MAX_CONTRACTS_PER_UNDERLYING` | `100` | Cap selected contracts per underlying tick |
-| `ANALYTICS_TRIGGER_EXPIRY_COUNT` | `1` | Number of nearest non-expired expiries; `0` selects all |
-| `ANALYTICS_TRIGGER_STRIKE_COUNT_EACH_SIDE` | `0` | `0` considers all listed strikes before cap; otherwise select ATM plus this many listed strikes below and above |
-| `ANALYTICS_TRIGGER_WORKER_CONCURRENCY` | `4` | Fixed worker count |
-| `ANALYTICS_TRIGGER_QUEUE_CAPACITY` | `1000` | Bounded queued-task capacity |
-| `ANALYTICS_TRIGGER_MINIMUM_INTERVAL_MS` | `100` | Per-contract minimum interval between worker starts |
-| `ANALYTICS_TRIGGER_MAX_RETRIES` / `ANALYTICS_TRIGGER_RETRY_DELAY_MS` | `2` / `250` | Bounded in-process retries for thrown processing failures |
-| `ANALYTICS_TRIGGER_SHUTDOWN_TIMEOUT_MS` | `10000` | Grace period before worker interruption |
+| `QFAE_TRIGGER_ENABLED` | `true` | Master enable switch |
+| `QFAE_TRIGGER_UNDERLYING_TICK_ENABLED` / `QFAE_TRIGGER_OPTION_TICK_ENABLED` / `QFAE_TRIGGER_FUTURES_TICK_ENABLED` | `true` each | Per-category routing switches |
+| `QFAE_TRIGGER_STARTUP_RECOVERY_ENABLED` | `true` | Requeue eligible contracts from recovered fresh Redis market state |
+| `QFAE_TRIGGER_MAX_CONTRACTS_PER_UNDERLYING` | `100` | Cap selected contracts per underlying tick |
+| `QFAE_TRIGGER_EXPIRY_COUNT` | `1` | Number of nearest non-expired expiries; `0` selects all |
+| `QFAE_TRIGGER_STRIKE_COUNT_EACH_SIDE` | `0` | `0` considers all listed strikes before cap; otherwise select ATM plus this many listed strikes below and above |
+| `QFAE_TRIGGER_WORKER_CONCURRENCY` | `4` | Fixed worker count |
+| `QFAE_TRIGGER_QUEUE_CAPACITY` | `1000` | Bounded queued-task capacity |
+| `QFAE_TRIGGER_MINIMUM_INTERVAL_MS` | `100` | Per-contract minimum interval between worker starts |
+| `QFAE_TRIGGER_MAX_RETRIES` / `QFAE_TRIGGER_RETRY_DELAY_MS` | `2` / `250` | Bounded in-process retries for thrown processing failures |
+| `QFAE_TRIGGER_SHUTDOWN_TIMEOUT_MS` | `10000` | Grace period before worker interruption |
 
 Pending work is coalesced by token plus master-version/derivative identity, retaining the newest source market timestamp; a newer tick arriving during a calculation is processed after the current calculation. Outstanding-task admission is capped to an equal share of queue capacity per active derivative underlying, so a busy underlying cannot consume the entire pending-work budget. Workers are bounded and `/actuator/metrics` exposes queue depth, active calculations, trigger outcomes, and calculation duration. Redis analytics latest-value updates use an atomic timestamp comparison so an older snapshot cannot replace a newer cached snapshot. Historical database/outbox events remain idempotent under the existing deterministic event identity.
 
@@ -50,14 +50,14 @@ Operational limits: the scheduler is process-local and intended for one Service 
 | SOURCE IMPLEMENTED | `POST /api/v1/analytics/options/{token}/process` uses the primary option state in its synchronized single-option snapshot. The aligner freshness defect was fixed so spot, option and depth age are evaluated at the requested valuation time. Missing/stale inputs and one-sided option quotes return HTTP 422 with quality diagnostics. |
 | UNIT TEST VERIFIED | `.\mvnw.cmd -q test package`: 43 tests across 22 test classes, 0 failures, 0 errors, 1 skipped live-only Service 1 integration test. Maven package and Docker image build succeeded. |
 | API RUNTIME VERIFIED | Isolated requests returned HTTP 200 with `SYNCHRONIZED_VALID` and `VALID` pricing/Greeks for NIFTY ATM CE/PE under BSM and Black-76, NIFTY ITM/OTM CE/PE under Black-76, and BANKNIFTY ATM CE/PE under Black-76. Crossed quotes, missing bid, missing ask, zero premium, expired option, stale quote, missing exact-expiry futures, invalid underlying spot, and missing instrument state returned HTTP 422. Missing sides carry `MISSING_OPTION_BID_OR_ASK`; unavailable futures and nonpositive spot have specific diagnostics. |
-| DATABASE PERSISTENCE VERIFIED | Production Flyway history is V1/V2/V3, all successful; both V3 contract-time indexes exist. Production pricing/Greeks/outbox counts remain zero. Separate `market_analytics_runtime_test` contains 12 pricing rows, 12 Greeks rows and 24 outbox rows; all outbox rows are `PUBLISHED` with one attempt. Two rows of each snapshot type and four outbox events are retained from the pre-fix one-sided-quote test. |
+| DATABASE PERSISTENCE VERIFIED | Production Flyway history is V1/V2/V3, all successful; both V3 contract-time indexes exist. Production pricing/Greeks/outbox counts remain zero. Separate `qfae_runtime_test` contains 12 pricing rows, 12 Greeks rows and 24 outbox rows; all outbox rows are `PUBLISHED` with one attempt. Two rows of each snapshot type and four outbox events are retained from the pre-fix one-sided-quote test. |
 | REDIS CACHE VERIFIED | Production Redis DB 0 was not seeded. Isolated Redis DBs 1, 2 and 9 contain the ATM, ITM/OTM and BANKNIFTY pricing/Greeks envelopes; DB 2's eight envelopes match `BLACK_76` and `VALID`. Final-image invalid-input requests created no cache entries in DB 10. Post-fix one-sided rejections created no cache entries in DB 7. Pre-fix one-sided cache entries remain only in isolated DB 6. |
 | OUTBOX VERIFIED | All 24 calculation-generated rows in the isolated database reached `PUBLISHED` with one attempt. The two pre-fix one-sided requests account for four retained synthetic outbox rows; post-fix one-sided rejections created none. Duplicate ATM requests did not increase row counts. |
 | KAFKA PUBLICATION VERIFIED | After explicit approval, only the existing Kafka container was started; no topic, message or offset was deleted/reset. Four dedicated `TEST_SYNTHETIC` topics contain two BSM pricing/Greeks records each and ten Black-76 pricing/Greeks records each. Black-76 includes all four NIFTY ITM/OTM tokens, two pre-fix one-sided test tokens, and both BANKNIFTY ATM tokens. |
 | KAFKA CONSUMER VERIFIED | An isolated consumer group deserialized all eight initial calculation-generated events. Additional new groups consumed ten records from each Black-76 topic, including both BANKNIFTY tokens and all four NIFTY ITM/OTM tokens on pricing and Greeks topics. Event IDs, token identity, model, quality and payload were checked. No existing consumer offsets were reset. |
 | END-TO-END VERIFIED | Valid NIFTY ATM CE/PE fixtures completed both models, NIFTY ITM/OTM CE/PE fixtures completed Black-76, and BANKNIFTY ATM CE/PE fixtures completed Black-76: synchronized snapshot → pricing/IV → quality → Greeks → isolated PostgreSQL → Redis → transactional outbox → dedicated Kafka topic → consumer deserialization. Post-fix one-sided quotes stop at quality validation and create no downstream records. Infrastructure-failure simulations remain unverified. |
 
-**Isolated fixture:** `TEST_SYNTHETIC_NIFTY_20261229_22000_CE/PE`, underlying 22000, option and underlying quote timestamp synchronized, valid uncrossed one-level books, spot 22000; Black-76 used an exact-expiry synthetic future at 22200. Fixture hashes were in Redis DB 1, snapshots/outbox in `market_analytics_runtime_test`, and events only on `test-synthetic.*` topics. The isolated test runtime allowed 10-minute quote age to account for container startup; the production default remained 5 seconds and separately rejected the old quote at runtime.
+**Isolated fixture:** `TEST_SYNTHETIC_NIFTY_20261229_22000_CE/PE`, underlying 22000, option and underlying quote timestamp synchronized, valid uncrossed one-level books, spot 22000; Black-76 used an exact-expiry synthetic future at 22200. Fixture hashes were in Redis DB 1, snapshots/outbox in `qfae_runtime_test`, and events only on `test-synthetic.*` topics. The isolated test runtime allowed 10-minute quote age to account for container startup; the production default remained 5 seconds and separately rejected the old quote at runtime.
 
 **Independent benchmark inputs:** BSM used `S=22000`, `K=22000`, `r=0.065`, `q=0.012`, `T=0.1339034149226281`; Black-76 used `F=22200`, `K=22000`, `r=0.065`, `T=0.13387963378361237`. IV was independently recovered by bisection; pricing used an independent normal CDF; Greeks were checked by central finite differences (spot/forward step 0.1, volatility/rate step 0.0001, time step 0.00001 years). BSM prices used mid premiums 740.325 CE / 549.175 PE; Black-76 used 743.525 CE / 545.265 PE.
 
@@ -90,7 +90,7 @@ Absolute repricing errors were below 0.000032; independent IV errors were below 
 
 Absolute repricing errors were below 0.000039, independent IV errors below 0.000000006, and closed-form Greek errors below 0.000000001 at displayed precision.
 
-During the earlier runtime verification, the then-current Service 2 image was rebuilt and the Service 2 container alone was recreated with `--no-deps`; Service 1, PostgreSQL, Redis and Kafka were not restarted or recreated. That container ran image `sha256:7237ea347db6fc0ef8ab80fa35cf70fbe87f41f44e885fd2182145bae6abe275`. Startup completed, Flyway V1/V2/V3 validated, readiness was UP, the Kafka listener coordinator started, and Service 1 bootstrap loaded 3,308 instruments with 0 rejected. Production Redis had no market state to recover at that restart; the actual production option request accordingly returned HTTP 422 with `No OptionMarketState found for token=11619330`. PostgreSQL remained V1/V2/V3 with zero pricing, Greeks and outbox records. Compose recreated only the `market-analytics` service.
+During the earlier runtime verification, the then-current Service 2 image was rebuilt and the Service 2 container alone was recreated with `--no-deps`; Service 1, PostgreSQL, Redis and Kafka were not restarted or recreated. That container ran image `sha256:7237ea347db6fc0ef8ab80fa35cf70fbe87f41f44e885fd2182145bae6abe275`. Startup completed, Flyway V1/V2/V3 validated, readiness was UP, the Kafka listener coordinator started, and Service 1 bootstrap loaded 3,308 instruments with 0 rejected. Production Redis had no market state to recover at that restart; the actual production option request accordingly returned HTTP 422 with `No OptionMarketState found for token=11619330`. PostgreSQL remained V1/V2/V3 with zero pricing, Greeks and outbox records. Compose recreated only the `qfae` service.
 
 ## Remaining verification gaps
 
@@ -131,8 +131,8 @@ The Kafka test proves isolated broker transport, event decoding, S2 tick handlin
 
 - **S1 source/config:** `pom.xml`, `src/main/java/com/marketdata/subscription/repository/JdbcSubscriptionRepository.java`, `src/main/java/com/marketdata/subscription/manager/SubscriptionReconciler.java`, `src/main/java/com/marketdata/subscription/manager/SubscriptionLifecycleManager.java`, `src/main/java/com/marketdata/connectivity/websocket/WebSocketFrameListener.java`, `src/main/java/com/marketdata/connectivity/websocket/JavaNetKiteWebSocketClient.java`, `src/main/java/com/marketdata/connectivity/manager/WebSocketConnectionManagerImpl.java`, `src/main/java/com/marketdata/observability/health/WebSocketLivenessHealthIndicator.java`, `src/main/java/com/marketdata/quality/metrics/MicrometerQualityMetrics.java`, `src/main/resources/application.yml`.
 - **S1 tests:** `src/test/java/com/marketdata/MarketDataServiceApplicationTests.java`, `src/test/java/com/marketdata/subscription/repository/JdbcSubscriptionRepositoryTest.java`, `src/test/java/com/marketdata/subscription/manager/SubscriptionReconcilerTest.java`, `src/test/java/com/marketdata/subscription/service/SubscriptionServiceLifecycleTest.java`, `src/test/java/com/marketdata/connectivity/websocket/WebSocketFrameListenerTest.java`, `src/test/java/com/marketdata/connectivity/manager/WebSocketConnectionManagerTest.java`, `src/test/java/com/marketdata/observability/health/WebSocketLivenessHealthIndicatorTest.java`.
-- **S2 source/config:** `src/main/java/com/marketanalytics/instrument/client/MarketDataInstrumentClient.java`, `src/main/java/com/marketanalytics/instrument/client/InstrumentMasterSnapshotClient.java`, `src/main/java/com/marketanalytics/instrument/service/InstrumentRefreshService.java`, new `src/main/java/com/marketanalytics/instrument/service/InstrumentBootstrapRetryPolicy.java`, new `src/main/java/com/marketanalytics/instrument/service/InstrumentMasterHealthIndicator.java`, `src/main/java/com/marketanalytics/ingestion/config/KafkaListenerStartupCoordinator.java`, `src/main/resources/application.yaml`.
-- **S2 tests:** `src/test/java/com/marketanalytics/instrument/client/InstrumentMasterSnapshotClientTest.java`, `src/test/java/com/marketanalytics/instrument/service/InstrumentBootstrapRetryPolicyTest.java`, `src/test/java/com/marketanalytics/instrument/service/InstrumentMasterHealthIndicatorTest.java`, `src/test/java/com/marketanalytics/ingestion/config/KafkaListenerStartupCoordinatorTest.java`, new `src/test/java/com/marketanalytics/ingestion/consumer/NormalizedTickKafkaIntegrationTest.java`.
+- **S2 source/config:** `src/main/java/com/qfae/instrument/client/MarketDataInstrumentClient.java`, `src/main/java/com/qfae/instrument/client/InstrumentMasterSnapshotClient.java`, `src/main/java/com/qfae/instrument/service/InstrumentRefreshService.java`, new `src/main/java/com/qfae/instrument/service/InstrumentBootstrapRetryPolicy.java`, new `src/main/java/com/qfae/instrument/service/InstrumentMasterHealthIndicator.java`, `src/main/java/com/qfae/ingestion/config/KafkaListenerStartupCoordinator.java`, `src/main/resources/application.yaml`.
+- **S2 tests:** `src/test/java/com/qfae/instrument/client/InstrumentMasterSnapshotClientTest.java`, `src/test/java/com/qfae/instrument/service/InstrumentBootstrapRetryPolicyTest.java`, `src/test/java/com/qfae/instrument/service/InstrumentMasterHealthIndicatorTest.java`, `src/test/java/com/qfae/ingestion/config/KafkaListenerStartupCoordinatorTest.java`, new `src/test/java/com/qfae/ingestion/consumer/NormalizedTickKafkaIntegrationTest.java`.
 - **Reports:** `SERVICE-2-IMPLEMENTATION-STATUS.md` and `docs/LIVE-END-TO-END-TEST-REPORT.md`.
 
 ### Runtime and deployment state
@@ -150,15 +150,15 @@ docker compose logs --since 5m app
 curl.exe -fsS http://127.0.0.1:8080/actuator/health/readiness
 curl.exe -fsS http://127.0.0.1:8080/actuator/health/liveness
 
-Set-Location '<USER_HOME>\Downloads\market-analytics-service\market-analytics-service'
-docker compose build market-analytics
-docker compose up -d --no-deps market-analytics
-docker compose ps market-analytics
-docker compose logs --since 5m market-analytics
+Set-Location '<USER_HOME>\Downloads\quantitative-financial-analytics-engine\quantitative-financial-analytics-engine'
+docker compose build qfae
+docker compose up -d --no-deps qfae
+docker compose ps qfae
+docker compose logs --since 5m qfae
 curl.exe -fsS http://127.0.0.1:8082/actuator/health/readiness
 ```
 
-Impact: recreating S1 interrupts Kite streaming and requires reconnect/resubscription; recreating S2 briefly removes its consumer members and causes a rebalance, after which Kafka offsets should resume. Schedule S1 recreation outside a live session unless an approved interruption is acceptable. The listed host ports use Compose defaults and should be adjusted if `APP_PORT` or `ANALYTICS_PORT` is overridden. After rollout, verify S1 quality/publication metrics and reconciliation logs, S2 instrument-master and Kafka readiness, normalized-topic offsets and consumer-group assignments, then trace one real or isolated synthetic event through analytics persistence/cache/outbox before declaring integration ready.
+Impact: recreating S1 interrupts Kite streaming and requires reconnect/resubscription; recreating S2 briefly removes its consumer members and causes a rebalance, after which Kafka offsets should resume. Schedule S1 recreation outside a live session unless an approved interruption is acceptable. The listed host ports use Compose defaults and should be adjusted if `APP_PORT` or `QFAE_PORT` is overridden. After rollout, verify S1 quality/publication metrics and reconciliation logs, S2 instrument-master and Kafka readiness, normalized-topic offsets and consumer-group assignments, then trace one real or isolated synthetic event through analytics persistence/cache/outbox before declaring integration ready.
 
 ## Supplemental verification — 2026-11-11
 
@@ -186,12 +186,12 @@ The former in-memory-only trigger queue could lose a trigger after the source Ka
 
 Files changed for this update:
 
-- `src/main/java/com/marketanalytics/analytics/trigger/AnalyticsTriggerCoordinator.java` — persist-before-ack admission, periodic durable recovery, version guard, completion/defer handling.
-- `src/main/java/com/marketanalytics/analytics/trigger/AnalyticsTriggerWorkRepository.java` — PostgreSQL queue upsert, read, completion, defer, and obsolete operations.
+- `src/main/java/com/qfae/analytics/trigger/AnalyticsTriggerCoordinator.java` — persist-before-ack admission, periodic durable recovery, version guard, completion/defer handling.
+- `src/main/java/com/qfae/analytics/trigger/AnalyticsTriggerWorkRepository.java` — PostgreSQL queue upsert, read, completion, defer, and obsolete operations.
 - `src/main/resources/db/migration/V4__analytics_trigger_work.sql` — additive durable work table and pending-work index.
 - `src/main/resources/application.yaml` — 5-second recovery poll configuration.
-- `src/test/java/com/marketanalytics/analytics/trigger/AnalyticsTriggerCoordinatorRoutingTest.java`, `AnalyticsTriggerCoordinatorTest.java`, `src/test/java/com/marketanalytics/ingestion/handler/NormalizedTickEventHandlerTest.java`, and `src/test/java/com/marketanalytics/ingestion/consumer/NormalizedTickKafkaIntegrationTest.java` — update coordinator fixtures and verify persistence-before-admission/recovery routing.
-- `src/test/java/com/marketanalytics/analytics/trigger/AnalyticsTriggerWorkRepositoryPostgresTest.java` — opt-in PostgreSQL test; requires an explicitly named loopback-only `analytics_trigger_test` database and cannot fall back to production.
+- `src/test/java/com/qfae/analytics/trigger/AnalyticsTriggerCoordinatorRoutingTest.java`, `AnalyticsTriggerCoordinatorTest.java`, `src/test/java/com/qfae/ingestion/handler/NormalizedTickEventHandlerTest.java`, and `src/test/java/com/qfae/ingestion/consumer/NormalizedTickKafkaIntegrationTest.java` — update coordinator fixtures and verify persistence-before-admission/recovery routing.
+- `src/test/java/com/qfae/analytics/trigger/AnalyticsTriggerWorkRepositoryPostgresTest.java` — opt-in PostgreSQL test; requires an explicitly named loopback-only `analytics_trigger_test` database and cannot fall back to production.
 
 ### Verification and current runtime
 
@@ -223,7 +223,7 @@ At 15:21 IST, three read-only S1 metric samples five seconds apart showed no new
 
 ## Post-close S1→S2 runtime trace — 2026-11-11 16:08 IST
 
-After the approved S1-only deployment at 15:38 IST, the unchanged S2 container remained ready (HTTP 200 / UP; image `sha256:3c4113676d3e5887150ac9c81197ec1ea8e4cbce1170b73d65d7e25280103f4b`). The `market-analytics-service-v1` group had zero lag on all 16 partitions of `marketdata.ticks.normalized`. Read-only Kafka inspection matched S1 option events to S2 persisted source-event IDs for all four ATM target tokens:
+After the approved S1-only deployment at 15:38 IST, the unchanged S2 container remained ready (HTTP 200 / UP; image `sha256:3c4113676d3e5887150ac9c81197ec1ea8e4cbce1170b73d65d7e25280103f4b`). The `qfae-v1` group had zero lag on all 16 partitions of `marketdata.ticks.normalized`. Read-only Kafka inspection matched S1 option events to S2 persisted source-event IDs for all four ATM target tokens:
 
 | Underlying / target | Expiry | CE token | PE token |
 |---|---|---:|---:|
@@ -236,7 +236,7 @@ The S1 exchange timestamps in the correlated input records were at or before ing
 
 ## Approved S2 candidate rollout — 2026-11-11 16:21 IST
 
-The user separately approved the S2-only deployment after the S1 runtime trace. Image `sha256:ac0274887fe098a1a5145e1b0a29bc8e5f510aa37e2f00de96daa0f0c4e53eba` (fresh-option-quote trigger gate) now runs in the S2 container, started at `2026-11-11T10:49:31Z`. Only `market-analytics` was recreated; S1 and the Kafka/PostgreSQL/Redis containers retained their prior image IDs and start times. The expected consumer-group rebalance completed, all 16 normalized-tick partitions remained at zero lag with existing offsets, and readiness returned HTTP 200 / UP. Trigger queue depth and active calculations were both zero at the check; no new valid S1 tick had been published since the post-close S1 event batch, so the newly deployed gate has not yet been exercised by a fresh runtime event. The regular-session trigger check remains NOT VERIFIED.
+The user separately approved the S2-only deployment after the S1 runtime trace. Image `sha256:ac0274887fe098a1a5145e1b0a29bc8e5f510aa37e2f00de96daa0f0c4e53eba` (fresh-option-quote trigger gate) now runs in the S2 container, started at `2026-11-11T10:49:31Z`. Only `qfae` was recreated; S1 and the Kafka/PostgreSQL/Redis containers retained their prior image IDs and start times. The expected consumer-group rebalance completed, all 16 normalized-tick partitions remained at zero lag with existing offsets, and readiness returned HTTP 200 / UP. Trigger queue depth and active calculations were both zero at the check; no new valid S1 tick had been published since the post-close S1 event batch, so the newly deployed gate has not yet been exercised by a fresh runtime event. The regular-session trigger check remains NOT VERIFIED.
 
 ## Timestamp-domain alignment candidate — 2026-11-12
 
@@ -244,11 +244,11 @@ Source inspection confirmed that S1 supplies `systemIngressTimestamp`, nullable 
 
 The S2 candidate now carries timestamp-source metadata from normalized Kafka payload through market state, preserves the original exchange and ingress fields, and compares spot-option timestamps using exchange time only when both sources are reliable. Otherwise it uses the two S1 ingress timestamps only for ingress-comparable domains; event/processing-time pairs without a common domain are rejected as unavailable. The selected comparable domain also determines the synchronized market-as-of timestamp; futures only advance it when using that same comparison domain. The 1,000 ms skew policy and independent freshness, quote-quality, and futures-consistency checks remain in place. Missing ingress timestamps are rejected instead of replaced with `Instant.now()` or an exchange time.
 
-Micrometer counters are emitted under `analytics.synchronization.*` for `timestamp_domain_mismatch`, `genuine_timestamp_skew`, `stale_spot`, `stale_option`, `stale_depth`, `missing_timestamp`, and `future_timestamp`, tagged by underlying. They count evaluated pair/input conditions, not log lines or unique source events. Repetitive automatic-calculation rejection and timestamp-domain diagnostic logs are limited to one per instrument per minute; rejection counters continue incrementing and suppression counters are retained.
+Micrometer counters are emitted under `qfae.synchronization.*` for `timestamp_domain_mismatch`, `genuine_timestamp_skew`, `stale_spot`, `stale_option`, `stale_depth`, `missing_timestamp`, and `future_timestamp`, tagged by underlying. They count evaluated pair/input conditions, not log lines or unique source events. Repetitive automatic-calculation rejection and timestamp-domain diagnostic logs are limited to one per instrument per minute; rejection counters continue incrementing and suppression counters are retained.
 
 S1 negative-volume investigation remains separate and unchanged. `MonotonicVolumeRule` compares volume only with the prior accepted `TickSanityState` for the same instrument token; it does not compare exchange timestamps, determine trading-session resets, or verify instrument identity changes. The state retains a prior exchange timestamp, but the rule does not use it. Without correlating an actual quarantined tick to the prior accepted tick and session/instrument metadata, the observed volume decreases cannot be attributed conclusively to out-of-order delivery, session reset, token reuse, or invalid volume. No S1 change was made.
 
-Targeted timestamp/event-contract tests passed (30 tests), and the complete S2 suite passed (98 tests, 0 failures/errors, 3 skipped) after the final logging and comparison-time changes. The focused timestamp-alignment suite was rerun after adding market-as-of assertions (12 passed). Candidate image `market-analytics-service:timestamp-alignment-candidate` was rebuilt separately from the finalized source tree with image ID `sha256:cd0329822c8d6139c7f6bb693270f4e50ce113db81b1ccc7b6b0d394e3a77f8d`; its Dockerfile copies only `pom.xml` and `src`, and `.dockerignore` excludes `.env`. An isolated, network-disconnected candidate container returned `{"status":"UP"}` from `/actuator/health/liveness`; it was stopped and removed. It has not been deployed. The existing S2 container remained healthy on image `sha256:ac0274887fe098a1a5145e1b0a29bc8e5f510aa37e2f00de96daa0f0c4e53eba`; S1 and shared Kafka, Redis, and PostgreSQL services were not changed. No post-fix live observation has been performed. Deployment and the requested ten-minute NIFTY/BANKNIFTY validation remain pending explicit approval.
+Targeted timestamp/event-contract tests passed (30 tests), and the complete S2 suite passed (98 tests, 0 failures/errors, 3 skipped) after the final logging and comparison-time changes. The focused timestamp-alignment suite was rerun after adding market-as-of assertions (12 passed). Candidate image `qfae:timestamp-alignment-candidate` was rebuilt separately from the finalized source tree with image ID `sha256:cd0329822c8d6139c7f6bb693270f4e50ce113db81b1ccc7b6b0d394e3a77f8d`; its Dockerfile copies only `pom.xml` and `src`, and `.dockerignore` excludes `.env`. An isolated, network-disconnected candidate container returned `{"status":"UP"}` from `/actuator/health/liveness`; it was stopped and removed. It has not been deployed. The existing S2 container remained healthy on image `sha256:ac0274887fe098a1a5145e1b0a29bc8e5f510aa37e2f00de96daa0f0c4e53eba`; S1 and shared Kafka, Redis, and PostgreSQL services were not changed. No post-fix live observation has been performed. Deployment and the requested ten-minute NIFTY/BANKNIFTY validation remain pending explicit approval.
 
 ## Distributed tracing inspection
 

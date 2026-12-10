@@ -73,7 +73,7 @@ Normalization sends accepted ticks to the in-memory candle aggregator before asy
 
 ### Source-default inbound topics
 
-These are source defaults, not guaranteed effective runtime values; `analytics.ingestion.kafka.*` can override them.
+These are source defaults, not guaranteed effective runtime values; `qfae.ingestion.kafka.*` can override them.
 
 | Topic | Purpose |
 |---|---|
@@ -84,7 +84,7 @@ These are source defaults, not guaranteed effective runtime values; `analytics.i
 | `marketdata.candles.htf` | higher-timeframe candle contract |
 | `marketdata.system.events` | market/system state |
 | `marketdata.quality.dlq` | quality/quarantine |
-| `marketanalytics.ingestion.invalid.dlq` | S2 invalid-ingestion DLQ |
+| `qfae.ingestion.invalid.dlq` | S2 invalid-ingestion DLQ |
 
 Topic defaults: `AnalyticsKafkaProperties.java:8-66`. S2 explicitly declares creation of 5m/15m/HTF and invalid-event DLQ topics with three partitions/one replica (`KafkaTopicSubscriptionConfig.java:98-127`); it does not declare creation of every upstream topic there.
 
@@ -171,7 +171,7 @@ Source defaults/creation are described above. S1 configures normalized ticks (16
 
 | Consumer group | Topic | Observed lag |
 |---|---|---:|
-| `market-analytics-service-v1` | listed market-data inputs | 0 |
+| `qfae-v1` | listed market-data inputs | 0 |
 | `feature-engineering-live-v1` | `marketdata.ticks.normalized` | 69,723 |
 | `feature-engineering-live-v1` | `analytics.instrument.pricing` | 40,929 |
 | `feature-engineering-live-v1` | `analytics.instrument.greeks` | 44,213 |

@@ -8,10 +8,10 @@
 		<version>3.3.2</version>
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
-	<groupId>com.marketanalytics</groupId>
-	<artifactId>market-analytics-service</artifactId>
+	<groupId>com.qfae</groupId>
+	<artifactId>quantitative-financial-analytics-engine</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
-	<name>market-analytics-service</name>
+	<name>Quantitative Financial Analytics Engine</name>
 	<description>Quantitative Financial Analytics Engine (QFAE) for Service 2</description>
 	<url/>
 	<licenses>

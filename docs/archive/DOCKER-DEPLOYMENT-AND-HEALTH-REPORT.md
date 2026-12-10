@@ -7,7 +7,7 @@
 | Container | Image | Final state |
 |---|---|---|
 | S1 `market-data-service-app-1` | `market-data-service:latest`, image `sha256:5d6a7d1c529e4e29ff235e8092d4a68d4ee2efeb05104086bfcb8b0ccc1b57c2` | Running; authenticated Kite WebSocket connected |
-| S2 `market-analytics-service-market-analytics-1` | `market-analytics-service:latest`, image `sha256:f4bce4c7d1b8162923a0a255e789b25e1e0f6efd388825ce40e069f4d518edb3` | Running and healthy |
+| S2 `qfae` | `qfae:latest`, image `sha256:f4bce4c7d1b8162923a0a255e789b25e1e0f6efd388825ce40e069f4d518edb3` | Running and healthy |
 | S3 `feature-engineering-feature-engineering-1` | `feature-engineering:live-validation`, image `sha256:b84ef6ba8df386b52079d7a5dbe019ef88363f618950941a53ac0d5cc9457d14` | Running and healthy; `/ready` HTTP 200 |
 | Kafka | `apache/kafka:3.9.0` | Running and healthy |
 | PostgreSQL/TimescaleDB | `timescale/timescaledb-ha:pg16` | Running and healthy |

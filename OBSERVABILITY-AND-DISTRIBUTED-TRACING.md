@@ -52,8 +52,8 @@ Outgoing HTTP requests are not yet instrumented.
 S3 structlog records include `timestamp` in UTC, uppercase `level`, `service`,
 `environment`, `message` and the existing `event`; trace fields appear when
 bound. The service and environment are taken from `application_name` and
-`application_environment`. `LOG_LEVEL` controls logging. The new
-`ANALYTICS_EVENT_RECEIVED`, `ANALYTICS_FEATURE_SNAPSHOTS_PERSISTED`, and
+`application_environment`. `QFAE_LOG_LEVEL` controls logging. The new
+`QFAE_EVENT_RECEIVED`, `QFAE_FEATURE_SNAPSHOTS_PERSISTED`, and
 `FEATURE_API_RESPONSE` events are DEBUG, avoiding INFO per tick. Kafka retry
 and exhausted-processing logs use WARN and ERROR respectively and include
 the exception type, not its message. A successful persistence event is logged
@@ -72,7 +72,7 @@ This single S3 log was produced by a local Python invocation with a synthetic
 incoming header. It is **not** a live-market record or a three-service trace.
 
 ```json
-{"eventType":"ANALYTICS_EVENT_RECEIVED","direction":"INBOUND","source":"KAFKA","destination":"FEATURE_ENGINEERING","event":"synthetic_analytics_event_received","parentSpanId":"0123456789abcdef","traceId":"0123456789abcdef0123456789abcdef","spanId":"e0b3b8340d06e616","level":"DEBUG","timestamp":"2026-11-12T16:19:40.497478Z","service":"feature-engineering","environment":"test","message":"synthetic_analytics_event_received"}
+{"eventType":"QFAE_EVENT_RECEIVED","direction":"INBOUND","source":"KAFKA","destination":"FEATURE_ENGINEERING","event":"synthetic_analytics_event_received","parentSpanId":"0123456789abcdef","traceId":"0123456789abcdef0123456789abcdef","spanId":"e0b3b8340d06e616","level":"DEBUG","timestamp":"2026-11-12T16:19:40.497478Z","service":"feature-engineering","environment":"test","message":"synthetic_analytics_event_received"}
 ```
 
 ## Isolated verification and remaining work

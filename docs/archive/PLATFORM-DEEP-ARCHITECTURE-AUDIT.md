@@ -11,7 +11,7 @@
 This audit traced the production paths relevant to live market data, analytics, feature calculation/serving, persistence, Kafka, Redis, and historical candles across:
 
 - **S1:** `<USER_HOME>\Downloads\market-data-service\market-data-service`
-- **S2:** `<USER_HOME>\Downloads\market-analytics-service\market-analytics-service` (this workspace)
+- **S2:** `<USER_HOME>\Downloads\quantitative-financial-analytics-engine\quantitative-financial-analytics-engine` (this workspace)
 - **S3:** `<USER_HOME>\workspace\feature-engineering`
 
 Generated and dependency-source directories were excluded. Source, configuration, migrations, tests, and current runtime metadata were reviewed. Findings distinguish source facts from runtime observations and unknowns. This is not a production load test or independent proof of market-data correctness.
@@ -29,8 +29,8 @@ The platform has a real, working S1 -> Kafka -> S2 -> Kafka -> S3 flow with dura
 | Service | Actual responsibility and primary path | Durable/read models |
 |---|---|---|
 | S1 Market Data | Kite WebSocket -> binary parser -> normalization -> quality/dedup/order checks -> in-memory candle aggregation -> Kafka and application events. Historical jobs call the `HistoricalDataProvider` abstraction. | `market_data_db`: ticks, candles, instrument/contract master, corrections, recovery and backfill records. Redis quote cache is best-effort. |
-| S2 Analytics | Kafka deserialization/validation -> market state and instrument synchronization -> spot/option alignment and freshness checks -> pricing/IV/Greeks and other analytics -> JDBC, Redis and transactional outbox -> Kafka publisher. | `market_analytics`: analytics snapshots, outbox and trigger-work tables. Redis contains market state and ordered analytics snapshots. |
-| S3 Feature Engineering | Kafka contract decoding -> validation/alignment/instrument resolution -> analytics and market feature calculation -> PostgreSQL event ledger/latest snapshot transaction -> process-local serving cache and API. | `market_analytics`: `feature_engineering_ingested_events` and `feature_engineering_latest_snapshots`. Dataset/label services use local Parquet storage. Redis is used for trace-ID allocation, not feature snapshot serving. |
+| S2 Analytics | Kafka deserialization/validation -> market state and instrument synchronization -> spot/option alignment and freshness checks -> pricing/IV/Greeks and other analytics -> JDBC, Redis and transactional outbox -> Kafka publisher. | `qfae`: analytics snapshots, outbox and trigger-work tables. Redis contains market state and ordered analytics snapshots. |
+| S3 Feature Engineering | Kafka contract decoding -> validation/alignment/instrument resolution -> analytics and market feature calculation -> PostgreSQL event ledger/latest snapshot transaction -> process-local serving cache and API. | `qfae`: `feature_engineering_ingested_events` and `feature_engineering_latest_snapshots`. Dataset/label services use local Parquet storage. Redis is used for trace-ID allocation, not feature snapshot serving. |
 
 ### S1 dependency path
 
@@ -67,7 +67,7 @@ The platform has a real, working S1 -> Kafka -> S2 -> Kafka -> S3 flow with dura
 - S1 publishes JSON market-data envelopes. Tick partition keys are decimal instrument-token strings (`KafkaTickEventPublisher.java:46-68`). S1 envelope metadata includes event ID/type, schema version, token, timestamps, producer epoch, trace ID and source instance (`publishing/model/EventMetadata.java:6-39`). Registry validation checks event type and envelope schema version, not full payload shape (`publishing/schema/MarketEventSchemaRegistry.java:19-45`).
 - S2 consumes the market-data topics with auto-commit disabled, `read_committed`, manual acknowledgements, and configured topic/group values. S2 publication uses JSON and `acks=all` with producer idempotence; keys are underlying symbol when present, otherwise token text (`publishing/service/AnalyticsPublicationService.java:56-68`).
 - S3 accepts S1 market-data contracts and `analytics.*` contracts. It preserves source event IDs and Kafka topic/partition/offset/key. Its durable key is source-service plus source-event-ID, or Kafka topic/partition/offset (`app/ingestion/durable_store.py:218-233`).
-- S1 owns `market_data_db`. S2 analytics tables and S3 `feature_engineering_*` tables share the `market_analytics` database deployment. There is no evidence of an external schema registry.
+- S1 owns `market_data_db`. S2 analytics tables and S3 `feature_engineering_*` tables share the `qfae` database deployment. There is no evidence of an external schema registry.
 - S2 consumes market-data REST APIs from S1 for instruments, calendar, and historical candles. S3 exposes feature and dataset APIs; no direct S1/S2 HTTP edge to S3 was established.
 - Detailed topic defaults, observed partition lag, event timestamps, commit boundaries, formulas and provenance are in `PLATFORM-DATA-FLOW-AND-EVENT-CONTRACTS.md`.
 
@@ -76,7 +76,7 @@ The platform has a real, working S1 -> Kafka -> S2 -> Kafka -> S3 flow with dura
 | Owner | PostgreSQL/Timescale objects | Redis objects |
 |---|---|---|
 | S1 | `market_ticks`, `market_candles_1m`, candle corrections, instrument/derivative master, backfill and recovery tables. | `mds:quote:{instrumentToken}` with an 18-hour TTL; process-local `ConcurrentHashMap` L1 cache. |
-| S2 | Six analytics snapshot hypertables; `analytics_outbox`; `analytics_trigger_work`. | `analytics:snapshot:<entityKey>` and timestamp marker, written atomically by Lua with a 24-hour default TTL. `analytics:state:*` hashes and per-token quote strings have an 18-hour default TTL, but are updated non-atomically. |
+| S2 | Six analytics snapshot hypertables; `analytics_outbox`; `analytics_trigger_work`. | `qfae:snapshot:<entityKey>` and timestamp marker, written atomically by Lua with a 24-hour default TTL. `qfae:state:*` hashes and per-token quote strings have an 18-hour default TTL, but are updated non-atomically. |
 | S3 | `feature_engineering_ingested_events`; `feature_engineering_latest_snapshots`; both writes are in one PostgreSQL transaction before Kafka offset commit. | Redis `INCRBY` trace-ID allocation. Feature-serving cache is process-local and bounded; not shared Redis state. |
 
 ## Mathematical and feature correctness inventory
