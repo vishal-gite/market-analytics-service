@@ -1,5 +1,9 @@
 # Testing and operational acceptance
 
+Batch 2 reproducible numerical checks are in the [validation standard](../quantitative-specification/NUMERICAL_VALIDATION_STANDARD.md#batch-2-reproduction). The aligned adapter tests operate on caller-owned synthetic canonical histories. Runtime Batch 1 tests run only with the established isolated broker opt-in.
+
+The release command `mvn -o -Ds2.batch2.benchmark=true -Ds2.shadow.kafka-test=true -Ds2.shadow.load-test=true verify` discovered 145 tests, passed 137, skipped the eight existing database/live-source opt-ins, and recorded zero failures or errors. The offline starting baseline discovered 137, passed 126 and skipped 11 with the three isolated shadow cases disabled. [Numerical benchmark](PERFORMANCE_ARCHITECTURE.md#batch-2-local-numerical-benchmark)
+
 Prompt 5.1 adds continuous candle eligibility, unresolved-then-repaired replay, same-partition misrouting and option/spot alignment regressions. The load fixture deletes records only in its private Kafka cluster after stopping the shadow runtime and verifies that restart goes DOWN with `RETAINED_INPUT_GAP` and the committed position unchanged. The final combined Maven verification discovered 137 tests, passed 129, skipped the eight existing opt-in cases, and reported zero failures and zero errors. [Review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review)
 
 ## Batch 1 verification

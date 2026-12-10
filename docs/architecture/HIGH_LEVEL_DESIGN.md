@@ -1,5 +1,7 @@
 # Service 2 high-level design
 
+The shared Batch 2 numerical core is implemented and available to both established legacy adapters and the independent aligned-history handoff. Runtime topology scheduling and authoritative v2 publication remain target design. [Current numerical boundary](LOW_LEVEL_DESIGN.md#current-batch-2-numerical-boundary)
+
 Batch 1 was authorized from revision `5e2e3c9bf37c7ff0eeb48b82bdc8e24c5d74a965`. The ingress, router, context and shard-owner implementation appears in the [current architecture](CURRENT_ARCHITECTURE.md#current-opt-in-batch-1-shadow-path). Target diagrams below still include later chain coordination, numerical modules, historical workers and public outputs.
 
 **TARGET — proposed architecture.** The [current architecture](CURRENT_ARCHITECTURE.md) documents implemented paths.

@@ -1,5 +1,11 @@
 # Mathematical specification
 
+## Batch 2 executable conventions
+
+`BlackScholesFormula.Prepared` evaluates M01–M03 and M05–M12 per underlying unit. BSM varies spot and holds dividend yield fixed. Black-76 varies the supplied forward and holds it fixed under rate and elapsed-time shocks. The raw vector orders Delta, Gamma, annual elapsed Theta, raw Vega, raw Rho, Vanna, Volga and annual elapsed Charm. Point-scale factors are 0.01 for Vega, Rho and Vanna and 0.0001 for Volga. Daily Theta and Charm use the stated annual basis. At exact expiry the input coordinate gives a mathematical payoff. At zero vol, the deterministic payoff is the discounted bound. Both boundaries withhold the sensitivity vector pending separately specified limiting conventions.
+
+Pricing computes the out-of-the-money value directly and adds the stable discounted intrinsic for the in-the-money side. The stable ATM short-width expansion handles CDF subtraction near zero. The normal routine uses West's rational tail evaluation and a far-tail continued fraction. The model accepts finite positive coordinates with representable discounts and moneyness. A price below the lower bound, the upper asymptote, bracket exhaustion and expired input are distinct IV outcomes.
+
 **32 verified formula groups** M01–M32 below. “Verified” refers to the stated equation under the specified domain, via algebra, derivation, primary methodology, or independent numerical check as applicable. It does not verify that production code always produces that result. Numerical results and executable checks are in [validation](NUMERICAL_VALIDATION_STANDARD.md). Data contracts are in [inputs](INPUT_DATA_REQUIREMENTS.md).
 
 ## Valuation and the eight Greeks

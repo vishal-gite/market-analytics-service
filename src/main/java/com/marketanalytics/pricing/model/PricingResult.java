@@ -54,12 +54,15 @@ public record PricingResult(
 
     public PricingResult {
         Objects.requireNonNull(modelType, "modelType cannot be null");
-        Objects.requireNonNull(theoreticalPrice, "theoreticalPrice cannot be null");
         Objects.requireNonNull(marketPrice, "marketPrice cannot be null");
         Objects.requireNonNull(priceSource, "priceSource cannot be null");
         Objects.requireNonNull(noArbitrageBounds, "noArbitrageBounds cannot be null");
         Objects.requireNonNull(calculatedAt, "calculatedAt cannot be null");
         Objects.requireNonNull(marketAsOfTimestamp, "marketAsOfTimestamp cannot be null");
+    }
+
+    public boolean hasCalibratedReprice() {
+        return theoreticalPrice != null && (hasValidIv() || ivConvergenceStatus == SolverConvergenceStatus.ZERO_VOL_LIMIT);
     }
 
     public boolean hasValidIv() {

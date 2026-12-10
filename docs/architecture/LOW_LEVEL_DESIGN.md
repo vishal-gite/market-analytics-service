@@ -1,5 +1,20 @@
 # Service 2 low-level design
 
+## Current Batch 2 numerical boundary
+
+```mermaid
+flowchart LR
+  H["Caller-owned shard histories"] --> A["AlignedOptionValuation selects and validates"]
+  R["Explicit expiry, rate and yield evidence"] --> A
+  A --> K["BlackScholesFormula.Prepared"]
+  A --> IV["Brent inversion by eligible premium source"]
+  IV --> K
+  K --> O["Price and raw eight-Greek vector"]
+  IV --> C["Market-calibrated repricing diagnostics"]
+```
+
+`BlackScholesFormula.prepare` fixes model coordinate, discounted notionals and log-moneyness. `Prepared.price` is the scalar path for repeated volatility trials. `Prepared.evaluate` returns one price, limit/extrinsic semantics, a numerical status and an interior Greek vector. `BrentImpliedVolatilitySolver.solve` reuses prepared state during iteration. `AlignedOptionValuation` passes explicit valuation and knowledge cuts; it leaves topology scheduling and publication to their existing owners. Its raw output carries the original canonical observations, terms, formula version and distinct calibration and independent-volatility fields. Legacy pricing and Greek adapters use the shared pricing formula and preserve existing unit conventions.
+
 The reviewed option alignment entry point is `ShardHistory.alignOption`. It requires an otherwise aligned pair with the correct canonical underlying and a spot or matching-maturity future. It consumes explicit selections made with event and knowledge cuts. This is a pure input-validation seam. The topology has no live numerical consumer or coordinated chain-cut assembler. [Review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review)
 
 ## Current Batch 1 shadow implementation

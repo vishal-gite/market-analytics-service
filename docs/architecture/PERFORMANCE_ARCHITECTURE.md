@@ -1,5 +1,18 @@
 # Performance architecture
 
+## Batch 2 local numerical benchmark
+
+Run `mvn -o -Dtest=EuropeanKernelLoadTest -Ds2.batch2.benchmark=true test`. Java 21.0.9 HotSpot on Windows, Intel i7-1355U, one measured thread, default Surefire JVM settings. The mixed set contains 512 prepared call/put BSM and Black-76 inputs, varied strikes and vols, and ordinary and intraday maturities. Each workload uses 600 warm-up groups and 600 timed groups. Allocation is measured with the JVM thread counter. Timings cover groups and include nested model work. The three-IV workload counts one group of three inversions as one operation.
+
+| Workload | Ops/s | Group size | Group p50/p99 microseconds | Allocated bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Prepared price | 3,387,326 | 512 | 127.60 / 472.90 | 0.02 |
+| Price and eight Greeks | 2,338,029 | 512 | 214.30 / 354.40 | 248.02 |
+| Single IV inversion | 640,318 | 128 | 167.30 / 401.30 | 304.06 |
+| Three IV trials | 182,527 | 128 | 604.60 / 1891.60 | 912.06 |
+
+IV iterations p50/p95/max were 6/14/18. Thread CPU times were 78.1, 125.0, 93.8 and 359.4 ms in table order. These are isolated workload measurements from the final run, with a pooled pricing distribution and a mixed JIT warm-up profile. A before/after comparison, JMH forks, GC, heap and single-request p99 remain unmeasured. These rates exclude live shard state, quote selection and transport. Service capacity and the 1–60 million/minute scenarios retain independent acceptance gates.
+
 ## Prompt 5.1 load evidence
 
 Each isolated run sent 2,000 synthetic spot inputs through one hot source partition with two shard targets, two Streams threads and a single local Kafka 3.7.1 broker. Counts from the read-committed verifier were 2,000 journal records and 4,000 shard updates per run with zero unexpected dispositions. Rates for completed observations divide the drain-inclusive shard rate by two.

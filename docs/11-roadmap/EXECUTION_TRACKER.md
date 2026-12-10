@@ -1,5 +1,20 @@
 # Execution tracker
 
+## Batch 2 numerical implementation
+
+Baseline S2 `757fb70a35bc8699e0a7616fbea0ea137f73db77`, frozen S1 `b71d687e99ec9f610468795cbdced3d20a46358e`. Batch 1 reference refresh, progress vectors, authoritative handoff and shared-broker acceptance remain open.
+
+| Requirement | Current implementation and gate |
+| --- | --- |
+| FR02 / M01–03 | `BlackScholesFormula.Prepared` provides unrounded price, discounted bounds, coordinate intrinsic and discounted extrinsic for BSM and fixed-forward Black-76. |
+| FR03 / M13 | Brent iteration uses the existing interpolation/bisection path with separate premium and vol tolerances, explicit expired/zero/asymptote/bracket statuses, and no accepted failed iterate. The bracket is a configured search domain. |
+| FR05 / M05–12 | Combined valuation computes all eight raw Greeks, with named scaling. Zero vol and payoff-only states conservatively withhold the sensitivity vector. Legacy Greek DTO preserves its original five components. |
+| FR01/FR10 | `AlignedOptionValuation.calculate` consumes selected canonical quote histories and explicit terms. It validates observed future maturity, quote age, skew and knowledge cuts. Runtime scheduling and external reference-data acceptance remain gated. |
+| FR17 | [Numerical performance](../architecture/PERFORMANCE_ARCHITECTURE.md) uses the opt-in mixed-request harness. Distributed capacity is a separate gate. |
+| Subsequent batches | Batch 3 remains outside this implementation. |
+
+Reproduce with [the validation standard](../quantitative-specification/NUMERICAL_VALIDATION_STANDARD.md#batch-2-reproduction) and [the testing strategy](../architecture/TESTING_STRATEGY.md).
+
 ## Prompt 5.1 independent review
 
 Review started from `b0fe4af7fb2f2802111a9f9e938bab0836c8eb5b`. The remediation requires a fresh shadow epoch because the dedup window now uses S2 availability time. Prompt 6 pure numerical work and live integration have separate gates.
@@ -47,7 +62,7 @@ Starting S2 revision `5e2e3c9bf37c7ff0eeb48b82bdc8e24c5d74a965`. Frozen MBDC rev
 - The frozen broker's configured topics and payloads are source-verified. Live runtime population, shared transaction support, provisioned topics, replication/ACLs and same-epoch recovery remain activation gates.
 - The local catalog is immutable and bounded to operator-attested inputs. Automated reference refresh, missing-reference replay within an epoch, post-CAS schedules and comprehensive cohort validation remain open. Risk-free rates, corporate actions and historical contract-spec availability must be established before using them in analytics.
 - Quarantine keeps recoverable coordinates and a digest only. Replay requires authorized source retention and corrected reference evidence. A fully coherent chain cut cannot be derived from these stage markers.
-- Batch 2 has not started. The next usable artifact is the reviewed Batch 1 shadow baseline. Production authority cutover remains unapproved. [Runbook](../09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations)
+- Batch 1 production authority cutover remains unapproved. Batch 2 uses its aligned-observation seam independently. [Runbook](../09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations)
 
 
 | Stage | Status | Durable evidence |

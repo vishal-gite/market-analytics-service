@@ -1,6 +1,7 @@
 package com.marketanalytics.pricing.service;
 
 import com.marketanalytics.pricing.blackscholes.BlackScholesMertonModel;
+import com.marketanalytics.pricing.blackscholes.BlackScholesFormula;
 import com.marketanalytics.pricing.carry.DividendYieldProvider;
 import com.marketanalytics.pricing.carry.RiskFreeRateProvider;
 import com.marketanalytics.pricing.iv.BrentImpliedVolatilitySolver;
@@ -25,8 +26,6 @@ import java.util.Optional;
 @Service
 public class OptionPricingService {
 
-    private final BlackScholesMertonModel bsmModel;
-    private final Black76Model black76Model;
     private final BrentImpliedVolatilitySolver ivSolver;
     private final ImpliedVolatilityBoundsValidator boundsValidator;
     private final RiskFreeRateProvider rateProvider;
@@ -44,8 +43,6 @@ public class OptionPricingService {
             InstrumentRegistryService instrumentRegistryService,
             @Value("${analytics.pricing.model:BLACK_SCHOLES_MERTON}") String modelName
     ) {
-        this.bsmModel = bsmModel;
-        this.black76Model = black76Model;
         this.ivSolver = ivSolver;
         this.boundsValidator = boundsValidator;
         this.rateProvider = rateProvider;
@@ -75,16 +72,13 @@ public class OptionPricingService {
         ImpliedVolatilityResult ivRes = ivSolver.solve(input, configuredModelType);
         Double iv = ivRes.isSuccess() ? ivRes.impliedVolatility() : null;
 
-        BigDecimal theoreticalPrice = marketPrice;
+        BigDecimal theoreticalPrice = null;
         Double vega = null;
         if (iv != null) {
-            if (configuredModelType == PricingModelType.BLACK_76) {
-                theoreticalPrice = black76Model.calculatePrice(input, iv);
-                vega = black76Model.calculateVega(input, iv);
-            } else {
-                theoreticalPrice = bsmModel.calculatePrice(input, iv);
-                vega = bsmModel.calculateVega(input, iv);
-            }
+            var valuation = BlackScholesFormula.prepare(BlackScholesFormula.Input.from(input, configuredModelType))
+                    .evaluate(iv);
+            theoreticalPrice = BigDecimal.valueOf(valuation.price()).setScale(4, java.math.RoundingMode.HALF_UP);
+            if (valuation.greeks() != null) vega = valuation.greeks().vega();
         }
 
         return Optional.of(new PricingResult(
@@ -133,7 +127,7 @@ public class OptionPricingService {
             optionState = isCall ? pair.callState() : pair.putState();
         }
 
-        if (contract == null || optionState == null || optionState.lastPrice() == null) {
+        if (contract == null || optionState == null) {
             return Optional.empty();
         }
 
@@ -145,8 +139,9 @@ public class OptionPricingService {
         LocalDate valDate = snapshot.marketAsOfTimestamp().atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalDate();
         double r = rateProvider.getRiskFreeRate(valDate, snapshot.underlyingSymbol());
         double q = yieldProvider.getDividendYield(valDate, snapshot.underlyingSymbol());
+        if (!Double.isFinite(r) || !Double.isFinite(q)) return Optional.empty();
         BigDecimal forward = snapshot.primaryFuturesState() != null
-                && snapshot.primaryFuturesState().expiryDate().equals(contract.expiryDate())
+                && contract.expiryDate().equals(snapshot.primaryFuturesState().expiryDate())
                 ? snapshot.primaryFuturesState().lastPrice()
                 : null;
         if (configuredModelType == PricingModelType.BLACK_76
@@ -160,8 +155,16 @@ public class OptionPricingService {
                 365
         );
 
-        BigDecimal marketPrice = optionState.midPrice() != null ? optionState.midPrice() : optionState.lastPrice();
-        String priceSource = optionState.midPrice() != null ? "MID_PRICE" : "LTP";
+        BigDecimal bid = optionState.bestBidPrice();
+        BigDecimal ask = optionState.bestAskPrice();
+        if (bid == null || ask == null || bid.signum() <= 0 || bid.compareTo(ask) > 0) {
+            return Optional.empty();
+        }
+        BigDecimal marketPrice = bid.add(ask).divide(BigDecimal.valueOf(2));
+        BigDecimal representedMid = optionState.midPrice();
+        if (representedMid != null && representedMid.compareTo(marketPrice) == 0) {
+            marketPrice = representedMid;
+        }
 
         PricingInput input = new PricingInput(
                 optionToken,
@@ -178,7 +181,7 @@ public class OptionPricingService {
                 r,
                 q,
                 contract.tickSize(),
-                priceSource
+                "MID_PRICE"
         );
 
         return Optional.of(input);

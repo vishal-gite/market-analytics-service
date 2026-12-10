@@ -123,7 +123,7 @@ class BrentImpliedVolatilitySolverTest {
     void rejectsExpiredInputWithoutManufacturingAnIv() {
         ImpliedVolatilityResult result = solver.solve(input(OptionContractMetadata.OptionType.CE, new BigDecimal("10"), 0.0));
 
-        assertEquals(SolverConvergenceStatus.INVALID_INPUT, result.status());
+        assertEquals(SolverConvergenceStatus.EXPIRED, result.status());
         assertFalse(result.isSuccess());
     }
 

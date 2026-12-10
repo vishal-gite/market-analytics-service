@@ -1,7 +1,6 @@
 package com.marketanalytics.pricing.iv;
 
 import com.marketanalytics.pricing.black76.Black76Model;
-import com.marketanalytics.pricing.black76.ForwardPriceResolver;
 import com.marketanalytics.pricing.blackscholes.BlackScholesMertonModel;
 import com.marketanalytics.pricing.model.PricingInput;
 import com.marketanalytics.pricing.model.PricingModelType;
@@ -9,14 +8,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.math.BigDecimal;
+import com.marketanalytics.pricing.blackscholes.BlackScholesFormula;
+
+import static com.marketanalytics.pricing.iv.SolverConvergenceStatus.*;
 
 @Component
 public class BrentImpliedVolatilitySolver {
 
-    private final BlackScholesMertonModel bsmModel;
-    private final Black76Model black76Model;
-    private final ImpliedVolatilityBoundsValidator boundsValidator;
+    private static final double VOL_TOLERANCE = 1e-12;
     private final int maxIterations;
     private final double priceTolerance;
     private final double volMin;
@@ -24,21 +23,25 @@ public class BrentImpliedVolatilitySolver {
 
     @Autowired
     public BrentImpliedVolatilitySolver(
-            BlackScholesMertonModel bsmModel,
-            Black76Model black76Model,
-            ImpliedVolatilityBoundsValidator boundsValidator,
             @Value("${analytics.pricing.iv-solver.max-iterations:100}") int maxIterations,
             @Value("${analytics.pricing.iv-solver.price-tolerance:0.000001}") double priceTolerance,
             @Value("${analytics.pricing.iv-solver.volatility-min:0.0001}") double volMin,
             @Value("${analytics.pricing.iv-solver.volatility-max:5.0}") double volMax
     ) {
-        this.bsmModel = bsmModel;
-        this.black76Model = black76Model;
-        this.boundsValidator = boundsValidator;
-        this.maxIterations = Math.max(10, maxIterations);
-        this.priceTolerance = Math.max(1e-8, priceTolerance);
-        this.volMin = Math.max(1e-4, volMin);
-        this.volMax = Math.max(1.0, volMax);
+        if (maxIterations < 1 || !Double.isFinite(priceTolerance) || priceTolerance <= 0
+                || !Double.isFinite(volMin) || !Double.isFinite(volMax) || volMin < 0 || volMax <= volMin) {
+            throw new IllegalArgumentException("Invalid IV solver configuration");
+        }
+        this.maxIterations = maxIterations;
+        this.priceTolerance = priceTolerance;
+        this.volMin = volMin;
+        this.volMax = volMax;
+    }
+
+    public BrentImpliedVolatilitySolver(BlackScholesMertonModel bsmModel, Black76Model black76Model,
+                                       ImpliedVolatilityBoundsValidator boundsValidator, int maxIterations,
+                                       double priceTolerance, double volMin, double volMax) {
+        this(maxIterations, priceTolerance, volMin, volMax);
     }
 
     public BrentImpliedVolatilitySolver(
@@ -49,15 +52,7 @@ public class BrentImpliedVolatilitySolver {
             double volMin,
             double volMax
     ) {
-        this(
-                bsmModel,
-                new Black76Model(new ForwardPriceResolver()),
-                boundsValidator,
-                maxIterations,
-                priceTolerance,
-                volMin,
-                volMax
-        );
+        this(maxIterations, priceTolerance, volMin, volMax);
     }
 
     public ImpliedVolatilityResult solve(PricingInput input) {
@@ -65,53 +60,39 @@ public class BrentImpliedVolatilitySolver {
     }
 
     public ImpliedVolatilityResult solve(PricingInput input, PricingModelType modelType) {
-        if (input == null || modelType == null || !Double.isFinite(input.timeToExpiryYears())
-                || input.timeToExpiryYears() <= 0.0
-                || !Double.isFinite(input.riskFreeRate())
-                || !Double.isFinite(input.dividendYield())
-                || !Double.isFinite(volMin)
-                || !Double.isFinite(volMax)
-                || volMax <= volMin) {
-            return new ImpliedVolatilityResult(null, SolverConvergenceStatus.INVALID_INPUT, 0, Double.NaN);
+        if (input == null || modelType == null) return failure(INVALID_INPUT);
+        try {
+            return solve(BlackScholesFormula.Input.from(input, modelType),
+                    input.marketPrice() == null ? null : input.marketPrice().doubleValue());
+        } catch (IllegalArgumentException | ArithmeticException failure) {
+            return failure(INVALID_INPUT);
         }
+    }
 
-        if (modelType == PricingModelType.BLACK_76
-                && (input.forwardPrice() == null || input.forwardPrice().signum() <= 0)) {
-            return new ImpliedVolatilityResult(null, SolverConvergenceStatus.INVALID_INPUT, 0, Double.NaN);
+    public ImpliedVolatilityResult solve(BlackScholesFormula.Input input, Double targetPrice) {
+        if (input == null) return failure(INVALID_INPUT);
+        if (input.time() == 0) return failure(EXPIRED);
+        if (targetPrice == null) return failure(UNAVAILABLE);
+        if (!Double.isFinite(targetPrice) || targetPrice < 0) return failure(INVALID_INPUT);
+        try {
+            return invert(BlackScholesFormula.prepare(input), targetPrice);
+        } catch (IllegalArgumentException | ArithmeticException failure) {
+            return failure(INVALID_INPUT);
         }
+    }
 
-        var bounds = boundsValidator.computeBounds(input, modelType);
-        BigDecimal marketPrice = input.marketPrice();
-
-        if (marketPrice == null || !bounds.isPriceWithinBounds(marketPrice)) {
-            return new ImpliedVolatilityResult(null, SolverConvergenceStatus.OUT_OF_NO_ARBITRAGE_BOUNDS, 0, 0.0);
+    private ImpliedVolatilityResult invert(BlackScholesFormula.Prepared model, double targetPrice) {
+        if (targetPrice < model.lower() || targetPrice > model.upper()) {
+            return failure(OUT_OF_NO_ARBITRAGE_BOUNDS);
         }
-
-        double targetPrice = marketPrice.doubleValue();
-        double low = volMin;
-        double high = volMax;
-
-        double fLow = calculatePrice(input, low, modelType) - targetPrice;
-        double fHigh = calculatePrice(input, high, modelType) - targetPrice;
-
-        if (!Double.isFinite(fLow) || !Double.isFinite(fHigh)) {
-            return new ImpliedVolatilityResult(null, SolverConvergenceStatus.INVALID_INPUT, 0, Double.NaN);
-        }
-        if (fLow * fHigh > 0) {
-            // Expand bracket once if possible
-            high = volMax * 2.0;
-            fHigh = calculatePrice(input, high, modelType) - targetPrice;
-            if (!Double.isFinite(fHigh) || fLow * fHigh > 0) {
-                return new ImpliedVolatilityResult(null, SolverConvergenceStatus.OUT_OF_NO_ARBITRAGE_BOUNDS, 0, Math.min(Math.abs(fLow), Math.abs(fHigh)));
-            }
-        }
-
-        if (fLow == 0.0) {
-            return new ImpliedVolatilityResult(low, SolverConvergenceStatus.CONVERGED, 0, 0.0);
-        }
-        if (fHigh == 0.0) {
-            return new ImpliedVolatilityResult(high, SolverConvergenceStatus.CONVERGED, 0, 0.0);
-        }
+        if (targetPrice == model.upper()) return failure(UPPER_LIMIT);
+        if (targetPrice == model.lower()) return result(0.0, ZERO_VOL_LIMIT, 0, 0, targetPrice);
+        double low = volMin, high = volMax;
+        double fLow = model.price(low) - targetPrice;
+        double fHigh = model.price(high) - targetPrice;
+        if (fLow > 0 || fHigh < 0) return failure(BRACKET_MISS);
+        if (fLow == 0) return result(low, CONVERGED, 0, 0, targetPrice);
+        if (fHigh == 0) return result(high, CONVERGED, 0, 0, targetPrice);
 
         double a = low, fa = fLow, b = high, fb = fHigh;
         if (Math.abs(fa) < Math.abs(fb)) {
@@ -124,7 +105,7 @@ public class BrentImpliedVolatilitySolver {
 
         for (int iteration = 1; iteration <= maxIterations; iteration++) {
             if (Math.abs(fb) <= priceTolerance) {
-                return new ImpliedVolatilityResult(b, SolverConvergenceStatus.CONVERGED, iteration - 1, fb);
+                return result(b, CONVERGED, iteration - 1, fb, targetPrice);
             }
 
             double s;
@@ -142,8 +123,8 @@ public class BrentImpliedVolatilitySolver {
                     ? Math.abs(s - b) >= Math.abs(b - c) / 2.0
                     : Math.abs(s - b) >= Math.abs(c - d) / 2.0;
             boolean bracketTooSmall = bisectedOnPreviousIteration
-                    ? Math.abs(b - c) < priceTolerance
-                    : Math.abs(c - d) < priceTolerance;
+                    ? Math.abs(b - c) < VOL_TOLERANCE
+                    : Math.abs(c - d) < VOL_TOLERANCE;
             if (!Double.isFinite(s) || outsideBracket || insufficientProgress || bracketTooSmall) {
                 s = (a + b) / 2.0;
                 bisectedOnPreviousIteration = true;
@@ -151,14 +132,15 @@ public class BrentImpliedVolatilitySolver {
                 bisectedOnPreviousIteration = false;
             }
 
-            double fs = calculatePrice(input, s, modelType) - targetPrice;
+            double fs = model.price(s) - targetPrice;
+            if (Math.abs(fs) <= priceTolerance) return result(s, CONVERGED, iteration, fs, targetPrice);
             if (!Double.isFinite(fs)) {
-                return new ImpliedVolatilityResult(null, SolverConvergenceStatus.INVALID_INPUT, iteration, Double.NaN);
+                return failure(INVALID_INPUT);
             }
             d = c;
             c = b;
             fc = fb;
-            if (fa * fs < 0.0) {
+            if ((fa < 0) != (fs < 0)) {
                 b = s;
                 fb = fs;
             } else {
@@ -171,13 +153,16 @@ public class BrentImpliedVolatilitySolver {
             }
         }
 
-        return new ImpliedVolatilityResult(b, SolverConvergenceStatus.MAX_ITERATIONS_EXCEEDED, maxIterations, fb);
+        return result(null, MAX_ITERATIONS_EXCEEDED, maxIterations, fb, targetPrice);
     }
 
-    private double calculatePrice(PricingInput input, double volatility, PricingModelType modelType) {
-        return switch (modelType) {
-            case BLACK_SCHOLES_MERTON -> bsmModel.calculateUnroundedPrice(input, volatility);
-            case BLACK_76 -> black76Model.calculateUnroundedPrice(input, volatility);
-        };
+    private ImpliedVolatilityResult result(Double vol, SolverConvergenceStatus status, int iterations,
+                                           double residual, double target) {
+        return new ImpliedVolatilityResult(vol, status, iterations, residual, target,
+                target + residual, volMin, volMax);
+    }
+
+    private static ImpliedVolatilityResult failure(SolverConvergenceStatus status) {
+        return new ImpliedVolatilityResult(null, status, 0, null);
     }
 }

@@ -1,5 +1,7 @@
 # Data and event contracts
 
+Batch 2's internal result separates observed premiums, repricing against the same calibrated volatility, and independent or assumption-based valuation. The existing legacy theoretical-price field carries the market-calibrated reprice for successful results and can be unavailable in response diagnostics. Failed and zero-limit IVs never enter the existing positive-IV publication path. The v2 publication cutover remains separate.
+
 Prompt 5.1 checks candle eligibility over the entire bucket. A contiguous binding and session must cover it, including the instant immediately before the exclusive end. The dedup window uses recorded S2 availability, while the fingerprint includes upstream timestamp facts independently of local/Kafka delivery. Use a fresh epoch for this change. The shard owner verifies logical placement and context-envelope ancestry. The frozen Rust sidecar publishes a distinct v3 schema to `marketdata.rust.sidecar.live`; it remains outside the Java observation path. [Review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review)
 
 ## Batch 1 shadow wire contract

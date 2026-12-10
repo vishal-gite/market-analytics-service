@@ -1,5 +1,7 @@
 # Market Analytics Service
 
+Batch 2 adds the shared European pricing, implied-volatility and eight-Greek numerical core. See the [current calculation boundary](docs/architecture/LOW_LEVEL_DESIGN.md#current-batch-2-numerical-boundary) and [acceptance ledger](docs/11-roadmap/EXECUTION_TRACKER.md#batch-2-numerical-implementation).
+
 Service 2 is the Java service for deterministic quantitative analytics in an internal Indian futures and options research platform. It consumes market data from the frozen Market Broker Data Cluster (MBDC). The legacy path serves existing analytics. Batch 1 adds an opt-in Kafka Streams shadow path for canonical observations and distributed market state. [Current flow](docs/architecture/CURRENT_ARCHITECTURE.md) · [Shadow runbook](docs/09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations)
 
 ```mermaid

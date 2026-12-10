@@ -19,12 +19,13 @@ public class BlackScholesMertonModel {
     }
 
     public double calculateUnroundedPrice(PricingInput input, double volatility) {
-        BlackScholesFormula.CalculationOutputs outputs = BlackScholesFormula.compute(input, volatility);
-        return input.isCall() ? outputs.callPrice() : outputs.putPrice();
+        return BlackScholesFormula.prepare(BlackScholesFormula.Input.from(input, getModelType())).price(volatility);
     }
 
     public double calculateVega(PricingInput input, double volatility) {
-        BlackScholesFormula.CalculationOutputs outputs = BlackScholesFormula.compute(input, volatility);
-        return outputs.vega();
+        var greeks = BlackScholesFormula.prepare(BlackScholesFormula.Input.from(input, getModelType()))
+                .evaluate(volatility).greeks();
+        if (greeks == null) throw new IllegalArgumentException("Vega is unavailable at this model state");
+        return greeks.vega();
     }
 }

@@ -1,5 +1,11 @@
 # Numerical validation standard
 
+## Batch 2 reproduction
+
+Run `python verification/batch2_oracle.py` from repository root for the 55-digit Decimal price oracle and independently differenced Greeks. The two mandatory reference vectors and four negative-rate dividend/fixed-forward call/put examples are checked by `EuropeanKernelTest`. The test also runs two perturbation sizes and a seeded model-equivalence, convexity and conditioned IV sweep. Run `mvn -o -Dtest=EuropeanKernelTest,AlignedOptionValuationTest,BrentImpliedVolatilitySolverTest test` for focused acceptance.
+
+On the two mandatory vectors, evaluating at the independent volatility inputs gave maximum absolute differences of 2.5e-12 in premium and 2.6e-13, 1.7e-13, 3.6e-13, 4.8e-13, 4.2e-13, 1.9e-13, 1.9e-13 and 2.5e-13 in Delta, Gamma, daily Theta, Vega/point, Rho/point, Vanna/point, Volga/point squared and daily Charm against the 12-decimal oracle display. The seeded domain gave maximum model price difference 7.11e-14 and conditioned IV round-trip error 2.12e-10. A 0.001-spaced CDF probe on [-12,12] versus Python erfc measured 2.22e-16 maximum absolute error and 8.92e-9 maximum relative error below -7. These numbers are sample results. Unrepresentable discount factors and derivatives are outside acceptance; zero-volatility and expiry states intentionally withhold the Greek vector.
+
 ## Independent results and golden fixtures
 
 Reference engine uses Python standard-library erfc CDF, IEEE double price calculations, separate bisection and central/mixed price differences, with a 55-digit Decimal normal integral cross-check at the mandatory baseline. All below are theoretical deterministic examples. ACT/365, r=.065, q=0, K=S₀=26,000 and call. Monetary values are per underlying unit.

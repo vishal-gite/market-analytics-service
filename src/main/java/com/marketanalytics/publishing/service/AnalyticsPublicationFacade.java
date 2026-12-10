@@ -109,7 +109,7 @@ public class AnalyticsPublicationFacade {
             InstrumentIdentity identity
     ) {
         if (result == null || input == null || quality == null || !quality.isUsable()
-                || !result.boundsValid() || !result.hasValidIv()) {
+                || !result.boundsValid() || !result.hasValidIv() || !result.hasCalibratedReprice()) {
             return false;
         }
         UUID eventId = stableEventId(

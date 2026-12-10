@@ -65,7 +65,7 @@ public class PricingInputValidator {
             );
         }
 
-        if (input.bidPrice().signum() < 0 || input.askPrice().signum() <= 0
+        if (input.bidPrice().signum() <= 0 || input.askPrice().signum() <= 0
                 || input.bidPrice().compareTo(input.askPrice()) > 0) {
             flags.add(AnalyticsQualityFlag.CROSS_MARKET_SPREAD);
             return new MetricQualityResult(
@@ -75,7 +75,7 @@ public class PricingInputValidator {
                     flags,
                     null,
                     Instant.now(),
-                    "Option quote has negative prices or a crossed bid/ask market"
+                    "Option quote has a non-positive price or a crossed bid/ask market"
             );
         }
 

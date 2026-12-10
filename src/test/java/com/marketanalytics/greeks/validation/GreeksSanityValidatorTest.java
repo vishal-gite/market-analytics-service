@@ -31,6 +31,18 @@ class GreeksSanityValidatorTest {
     }
 
     @Test
+    void negativeDiscountRatesCanProduceCallDeltaAboveOne() {
+        var calculator = new com.marketanalytics.greeks.calculator.BlackScholesGreeksCalculator();
+        var fixedForward = input(PricingModelType.BLACK_76, new BigDecimal("500"), 1, -.05, 0);
+        var spot = input(PricingModelType.BLACK_SCHOLES_MERTON, null, 1, .5, -.1);
+        for (var modelInput : java.util.List.of(fixedForward, spot)) {
+            var greeks = calculator.calculateAnalytical(modelInput);
+            assertTrue(greeks.delta() > 1);
+            assertTrue(validator.validateCalculatedGreeks(modelInput, greeks).valid());
+        }
+    }
+
+    @Test
     void black76RequiresPositiveForwardPrice() {
         assertFalse(validator.validateInputBeforeCalculation(input(
                 PricingModelType.BLACK_76, null, 1.0, 0.05, 0.0

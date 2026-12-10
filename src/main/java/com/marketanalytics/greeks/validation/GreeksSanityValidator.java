@@ -94,13 +94,16 @@ public class GreeksSanityValidator {
             return new GreeksValidationOutcome(false, false, false, false, List.copyOf(flags));
         }
 
-        // 2. Call & Put Delta domain check
+        // The model-coordinate discount can exceed one with negative rates or yields.
+        double discountRate = input.pricingModelType() == PricingModelType.BLACK_76
+                ? input.riskFreeRate() : input.dividendYield();
+        double deltaLimit = Math.exp(-discountRate * input.timeToExpiryYears());
         if (input.isCall()) {
-            if (greeks.delta() < -DOMAIN_EPSILON || greeks.delta() > 1.0 + DOMAIN_EPSILON) {
+            if (greeks.delta() < -DOMAIN_EPSILON || greeks.delta() > deltaLimit + DOMAIN_EPSILON) {
                 flags.add("CALL_DELTA_OUTSIDE_VALID_DOMAIN:" + greeks.delta());
             }
         } else {
-            if (greeks.delta() < -1.0 - DOMAIN_EPSILON || greeks.delta() > DOMAIN_EPSILON) {
+            if (greeks.delta() < -deltaLimit - DOMAIN_EPSILON || greeks.delta() > DOMAIN_EPSILON) {
                 flags.add("PUT_DELTA_OUTSIDE_VALID_DOMAIN:" + greeks.delta());
             }
         }

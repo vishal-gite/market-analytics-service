@@ -1,5 +1,11 @@
 # Changelog
 
+## Batch 2 quantitative numerical core
+
+- Share unrounded BSM and fixed-forward Black-76 pricing, price limits and eight-Greek evaluation.
+- Separate accepted implied volatility, search and boundary statuses, and calibrated repricing from independent valuation.
+- Add an aligned-input adapter, independent Decimal fixtures, seeded invariants and an opt-in local numerical harness.
+
 ## Batch 1 review and remediation
 
 - Require continuous reference and session validity across candles.

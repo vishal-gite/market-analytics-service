@@ -1,5 +1,7 @@
 # Current Service 2 architecture
 
+Batch 2 uses a shared pure numerical kernel for BSM, Black-76, IV trials and the eight-Greek vector. The existing serving path keeps its public authority and legacy Greek units. The new aligned-history adapter is callable independently with explicit reference evidence. [Current numerical boundary](LOW_LEVEL_DESIGN.md#current-batch-2-numerical-boundary)
+
 Prompt 5.1 tightened continuous reference/session eligibility, replay dedup, shard admission and retained-offset startup checks. The result is still an opt-in shadow path. The [review tracker](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review) records the gaps between this path and the target calculation handoff.
 
 ## Current opt-in Batch 1 shadow path

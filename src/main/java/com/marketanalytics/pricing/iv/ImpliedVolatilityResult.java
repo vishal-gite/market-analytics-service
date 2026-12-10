@@ -6,13 +6,23 @@ public record ImpliedVolatilityResult(
         Double impliedVolatility,
         SolverConvergenceStatus status,
         int iterations,
-        double finalPriceResidual
+        Double finalPriceResidual,
+        Double targetPremium,
+        Double repricedPremium,
+        Double bracketLow,
+        Double bracketHigh
 ) {
+    public ImpliedVolatilityResult(Double impliedVolatility, SolverConvergenceStatus status, int iterations,
+                                   Double finalPriceResidual) {
+        this(impliedVolatility, status, iterations, finalPriceResidual, null, null, null, null);
+    }
+
     public ImpliedVolatilityResult {
         Objects.requireNonNull(status, "status cannot be null");
     }
 
     public boolean isSuccess() {
-        return status == SolverConvergenceStatus.CONVERGED && impliedVolatility != null;
+        return (status == SolverConvergenceStatus.CONVERGED || status == SolverConvergenceStatus.ZERO_VOL_LIMIT)
+                && impliedVolatility != null && Double.isFinite(impliedVolatility);
     }
 }
