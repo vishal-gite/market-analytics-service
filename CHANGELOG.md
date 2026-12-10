@@ -1,5 +1,11 @@
 # Changelog
 
+## Batch 1 review and remediation
+
+- Require continuous reference and session validity across candles.
+- Validate logical shard membership, use local availability for dedup retention, and refuse startup past missing committed history.
+- Add option-specific spot/future alignment and additional regression evidence.
+
 ## Batch 1 shadow market-state foundation
 
 - Added schema-checked canonical observations, effective-dated identity and session admission, typed clocks and payloads, and durable redacted dispositions.

@@ -1,5 +1,7 @@
 # Existing configuration and verification
 
+For Prompt 5.1, start a new shadow epoch to change the dedup clock. Startup compares committed offsets with retained beginnings. Any existing committed offsets force reset policy `none` even if the bootstrap flag is true. A new group with prior output coordinates is rejected. Initial bootstrap can only observe the retained source range. Keep the original required range externally if it must be audited. Idle or newly added partitions without offsets on resume require an explicit operator-approved recovery plan. [Review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review)
+
 ## Batch 1 shadow operations
 
 Legacy mode is the default. To add the shadow client in an authorized isolated environment, set the following Spring Boot properties via command-line arguments, external config or environment. Use a distinct state directory for each instance on one host. Run the usual Service 2 application with the existing legacy prerequisites. The shadow bootstrap setting is separate from the legacy broker setting.

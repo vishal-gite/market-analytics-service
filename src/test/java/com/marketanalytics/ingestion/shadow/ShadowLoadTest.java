@@ -16,6 +16,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.locks.LockSupport;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.RecordsToDelete;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -133,6 +135,21 @@ class ShadowLoadTest {
                         committedShards * 1e9 / (lastOutput - start), sourceBytes / count, journalBytes / count,
                         committedShards / count, unexpected, percentile(latency, .50), percentile(latency, .95),
                         percentile(latency, .99), percentile(latency, .999), percentile(latency, 1), cpu);
+                runtime.stop();
+                var source = new TopicPartition(TICKS, 0);
+                String group = namespace + "-v1-" + plan.epoch();
+                long expired = producer.send(new ProducerRecord<>(TICKS, 0, NOW.toEpochMilli(),
+                        SPOT.toString(), events.getFirst())).get().offset();
+                try (var admin = Admin.create(Map.of("bootstrap.servers", broker.getBrokersAsString()))) {
+                    var committed = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata().get();
+                    assertThat(committed.get(source).offset()).isEqualTo(count);
+                    admin.deleteRecords(Map.of(source, RecordsToDelete.beforeOffset(expired + 1))).all().get();
+                    runtime.start();
+                    assertThat(runtime.health().getStatus()).isEqualTo(Status.DOWN);
+                    assertThat(runtime.health().getDetails()).containsEntry("reason", "RETAINED_INPUT_GAP");
+                    assertThat(admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata().get()
+                            .get(source).offset()).isEqualTo(count);
+                }
             } finally {
                 runtime.stop();
                 metrics.close();

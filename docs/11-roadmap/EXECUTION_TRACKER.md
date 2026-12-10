@@ -1,5 +1,34 @@
 # Execution tracker
 
+## Prompt 5.1 independent review
+
+Review started from `b0fe4af7fb2f2802111a9f9e938bab0836c8eb5b`. The remediation requires a fresh shadow epoch because the dedup window now uses S2 availability time. Prompt 6 pure numerical work and live integration have separate gates.
+
+| Prompt 5 requirements | Review disposition | Evidence and implications |
+| --- | --- | --- |
+| §6–9, §13, §24, §36 — baseline, Java schema, clocks, and quality | FULLY IMPLEMENTED AND VERIFIED for admitted Java wire families. PARTIALLY IMPLEMENTED for broader coverage and independent S2 receive versus processing clocks. | `MbdcObservationDecoder` and frozen-fixture topology tests. S2 records one intake instant for receipt, processing and local knowledge. The sidecar v3 wire is on its own topic. |
+| §10–12, §14, §37 — identity, references, restrictions and alignment | IMPLEMENTED BUT INSUFFICIENTLY VERIFIED for a live cohort. PARTIALLY IMPLEMENTED for automatic refresh and live integration. | Provider-qualified identity, effective/known-time windows and continuous candle admission in `ReferenceSnapshot`. `ShardHistory.alignOption` checks canonical underlying and observed future maturity. Current rollout still needs attested reference feeds and verified session cutovers. |
+| §15, §25, §39 — duplicates and corrections | IMPLEMENTED BUT INSUFFICIENTLY VERIFIED for expiry and all conflict/restart combinations. | Topology fixture exercises A/B/A, same-time observations and correction precedence. Real broker restores corrected bars. Replay dedup now uses local availability time and compares upstream timestamp evidence. |
+| §16–22, §27–28, §38, §40 — topology, journal, transactions, routes, restore and fencing | IMPLEMENTED BUT INSUFFICIENTLY VERIFIED for hard process kill, direct stale-owner fencing and broker interruption. | `ShadowTopology`, epoch guards and two-instance KRaft tests establish scoped transaction, reassignment and restore behavior. Shard owners now validate membership as well as partition. |
+| §23 — source progress and cuts | PARTIALLY IMPLEMENTED. | Transactional stage dispositions and shard-input offsets provide lineage. Source-prefix vectors to relevant ranges, idle partition evidence and context prefix propagation remain open for integration. Full chain coordination is DEFERRED BY APPROVED SCOPE. |
+| §26 — unresolved recovery | PARTIALLY IMPLEMENTED. | Quarantine retains coordinates and digest. A fresh epoch with repaired evidence can replay retained quotes. Same-epoch retries and a live reference feed are missing. |
+| §29–32, §35 — resource limits, performance and observability | PARTIALLY IMPLEMENTED. | Resource caps and metrics are wired. Time-based dedup expiry does not impose a hard row cap. The hot-partition fixture falls short of sustained throughput; disk, transaction overhead, high-percentile restore, and shared deployment baselines remain open. |
+| §33–34, §41 — shadow, storage, legacy regressions | FULLY IMPLEMENTED AND VERIFIED for scoped regression. | Legacy owns analytics publication; shadow uses separate application, topics and state. No database migration accompanies this work. |
+| §42–52 — doc synchronization and execution | IMPLEMENTED BUT INSUFFICIENTLY VERIFIED wherever the runtime gates above remain open. | Canonical docs, runbook and source/testing links describe the actual path. |
+| §53–56 — final acceptance | PARTIALLY IMPLEMENTED. | Corrected shadow foundation supports independent pricing-kernel development. Live integration still needs progress vectors, reference validation/recovery and an explicitly wired shard-to-calculation handoff. |
+| §57–60 — handover | BLOCKED BY EXTERNAL DEPENDENCY while the approved destination remains public and the prior visibility question is unresolved. | Local history is preserved. GitHub main still requires confirmed visibility before publishing Batch 1 and its remediation. |
+
+### Root causes and remediation
+
+- **P0 — Temporal validity.** Endpoint-only checks admitted bars across gaps. The entire bucket now requires a single effective binding, one eligible session and valid expiry.
+- **P0 — Missing retained history.** The bootstrap flag could leave automatic reset enabled during resumed consumption. Startup now checks committed positions against retained beginnings, keeps resumed runs on reset policy `none`, and rejects a clean-offset bootstrap if epoch outputs show prior use.
+- **P0 — Route admission.** A matching physical partition was sufficient. The shard owner now also verifies logical placement, context provenance and observation eligibility.
+- **P1 — Reference-repair replay.** Router dedup used source publication time as an admission cutoff. Availability-based dedup admits retained quotes while keeping freshness decisions with the eventual caller. The approved manual route still requires retained input and operator-attested mappings.
+- **P1 — Valuation alignment.** Generic clock alignment could accept unrelated instruments. The option-specific boundary now verifies the canonical spot or matching maturity future. Wiring a live calculation consumer remains later work.
+
+No Prompt 6 implementation is authorized by this review. [Runtime evidence](../architecture/TESTING_STRATEGY.md) · [Operations](../09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations)
+
+
 ## Batch 1 traceability
 
 Starting S2 revision `5e2e3c9bf37c7ff0eeb48b82bdc8e24c5d74a965`. Frozen MBDC revision `b71d687e99ec9f610468795cbdced3d20a46358e`.

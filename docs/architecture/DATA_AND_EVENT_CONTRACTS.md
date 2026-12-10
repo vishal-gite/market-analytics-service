@@ -1,5 +1,7 @@
 # Data and event contracts
 
+Prompt 5.1 checks candle eligibility over the entire bucket. A contiguous binding and session must cover it, including the instant immediately before the exclusive end. The dedup window uses recorded S2 availability, while the fingerprint includes upstream timestamp facts independently of local/Kafka delivery. Use a fresh epoch for this change. The shard owner verifies logical placement and context-envelope ancestry. The frozen Rust sidecar publishes a distinct v3 schema to `marketdata.rust.sidecar.live`; it remains outside the Java observation path. [Review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review)
+
 ## Batch 1 shadow wire contract
 
 The approved upstream inputs are pinned to MBDC `b71d687e99ec9f610468795cbdced3d20a46358e`. The implemented decoder admits `marketdata.ticks.normalized`, `marketdata.candles.1m`, `.5m`, `.15m` and `marketdata.candles.corrected`; all use envelope schema 1. Frozen source config declares 16, 8, 8, 8 and 4 partitions respectively. Deployment describes actual topics on startup. System, upstream DLQ, and dataset manifest/revision streams have separate responsibilities and are outside this observation topology. [Frozen contract audit](../integration-audit/02_KAFKA_CONTRACT_AND_COMPATIBILITY.md)

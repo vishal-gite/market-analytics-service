@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.DescribeConfigsResult;
+import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.streams.KafkaStreams;
@@ -34,6 +35,8 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
     private volatile KafkaStreams streams;
     private KafkaStreamsMetrics kafkaMetrics;
     private volatile String startupFailure;
+
+    private static final class RetainedInputGap extends IllegalStateException {}
 
     ShadowRuntime(ShadowConfiguration.Settings settings, RoutingPlan plan, ShadowTopology.Topics topics,
                   Topology topology, MeterRegistry metrics) {
@@ -65,8 +68,12 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
             return;
         }
         try {
-            checkTopics();
-            KafkaStreams candidate = new KafkaStreams(topology, configuration(settings, plan.epoch()));
+            boolean fresh = checkTopics();
+            Properties properties = configuration(settings, plan.epoch());
+            if (!fresh) {
+                properties.put(StreamsConfig.consumerPrefix(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG), "none");
+            }
+            KafkaStreams candidate = new KafkaStreams(topology, properties);
             candidate.setUncaughtExceptionHandler(error -> {
                 metrics.counter("analytics.shadow.stream.errors").increment();
                 log.error("Shadow task stopped ({})", error.getClass().getSimpleName());
@@ -111,13 +118,13 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
             startupFailure = "Interrupted";
             stop();
         } catch (Exception e) {
-            startupFailure = e.getClass().getSimpleName();
+            startupFailure = e instanceof RetainedInputGap ? "RETAINED_INPUT_GAP" : e.getClass().getSimpleName();
             stop();
             log.error("Shadow startup rejected ({}). Check broker topics and deployment configuration", startupFailure);
         }
     }
 
-    private void checkTopics() throws Exception {
+    private boolean checkTopics() throws Exception {
         try (Admin admin = Admin.create(Map.of("bootstrap.servers", settings.bootstrapServers(),
                 "request.timeout.ms", 5_000, "default.api.timeout.ms", 5_000))) {
             Map<String, Integer> expected = new HashMap<>();
@@ -147,6 +154,30 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
             if (total > settings.topicBudgetBytes()) {
                 throw new IllegalStateException("Shadow topic retention exceeds configured storage budget");
             }
+            String group = settings.namespace() + "-v1-" + plan.epoch();
+            var committed = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata().get(6, TimeUnit.SECONDS);
+            var starts = new HashMap<TopicPartition, OffsetSpec>();
+            for (var description : descriptions.values()) {
+                for (var partition : description.partitions()) {
+                    starts.put(new TopicPartition(description.name(), partition.partition()), OffsetSpec.earliest());
+                }
+            }
+            var retained = admin.listOffsets(starts).all().get(6, TimeUnit.SECONDS);
+            for (var position : committed.entrySet()) {
+                var start = retained.get(position.getKey());
+                if (start != null && position.getValue().offset() < start.offset()) {
+                    throw new RetainedInputGap();
+                }
+            }
+            if (committed.isEmpty() && settings.bootstrapFromEarliest()) {
+                starts.keySet().removeIf(partition -> !topics.all().contains(partition.topic()));
+                starts.replaceAll((partition, ignored) -> OffsetSpec.latest());
+                var outputEnds = admin.listOffsets(starts).all().get(6, TimeUnit.SECONDS);
+                if (outputEnds.values().stream().anyMatch(end -> end.offset() != 0)) {
+                    throw new IllegalStateException("Cannot bootstrap an epoch with prior output and missing offsets");
+                }
+            }
+            return committed.isEmpty();
         }
     }
 

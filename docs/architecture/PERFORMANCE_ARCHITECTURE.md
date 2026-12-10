@@ -1,5 +1,20 @@
 # Performance architecture
 
+## Prompt 5.1 load evidence
+
+Each isolated run sent 2,000 synthetic spot inputs through one hot source partition with two shard targets, two Streams threads and a single local Kafka 3.7.1 broker. Counts from the read-committed verifier were 2,000 journal records and 4,000 shard updates per run with zero unexpected dispositions. Rates for completed observations divide the drain-inclusive shard rate by two.
+
+| Requested ingress/s | Actual submitted/s | Shard updates/s | Fully fanned-out observations/s | p50 / p95 / p99 / p99.9 / max visibility (s) | JVM CPU seconds including broker |
+| ---: | ---: | ---: | ---: | --- | ---: |
+| 1,000 | 1,000 | 647 | 323 | 4.02 / 4.11 / 4.15 / 4.19 / 4.19 | 36.9 |
+| 5,000 | 4,715 | 563 | 281 | 5.91 / 6.56 / 6.72 / 6.72 / 6.72 | 38.3 |
+| 10,000 | 9,510 | 271 | 136 | 10.34 / 14.34 / 14.54 / 14.54 / 14.54 | 80.7 |
+| 25,000 | 11,292 | 244 | 122 | 13.86 / 16.07 / 16.21 / 16.21 / 16.21 | 91.8 |
+
+End-to-end latency runs from producer submission to committed shard progress on both partitions and includes queueing, Kafka transactions and the verifier's poll. These are short bursts, with sources averaging 841 bytes and journal records averaging 1,613 bytes. The run did not achieve the requested 25,000/s submission rate. All runs built backlog and failed the sustained-arrival gate. Live deployment sizing, consumer lag time series, transaction-only overhead, memory, disk and restore-time distributions remain unmeasured. Each run also verified that an expired committed source position causes a failed restart with the offset intact.
+
+The final combined regression repeated the 1,000/s case at 999.7 submissions/s and 351.7 shard updates/s, or about 176 fully fanned-out observations/s. Its p99 was 9.38 s. The difference between the two short runs is evidence of variability in the local fixture.
+
 ## Batch 1 resource envelope and evidence
 
 **IMPLEMENTED.** Default one thread (maximum eight), 250 records per poll, 50 ms Kafka commit interval, 32 quotes per shard-local instrument (maximum 64), one-hour source-ID retention (configurable), and seven-day candle-version state eligibility. Manifest limits are 8 MiB, 10,000 bindings, 1,024 sessions, 2,048 placements, 64 context targets per underlying and 20,000 conservatively counted shard-state keys. Upstream declarations are 16/8/8/8/4 partitions for ticks/1m/5m/15m/corrections. Deployments must verify actual values.

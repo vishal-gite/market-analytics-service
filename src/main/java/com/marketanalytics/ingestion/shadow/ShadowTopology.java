@@ -69,6 +69,7 @@ final class ShadowTopology {
     private final int history;
     private final Duration dedupRetention;
     private final Map<UUID, List<RoutingPlan.Shard>> contextTargets;
+    private final Map<String, RoutingPlan.Shard> shardsByRoute;
 
     ShadowTopology(ObjectMapper json, ReferenceSnapshot references, RoutingPlan plan, Topics topics,
                    Clock clock, MeterRegistry metrics, String fingerprint, int history, Duration dedupRetention) {
@@ -84,6 +85,8 @@ final class ShadowTopology {
         this.contextTargets = plan.placements().keySet().stream()
                 .sorted(java.util.Comparator.comparing(RoutingPlan.Shard::key))
                 .collect(Collectors.groupingBy(RoutingPlan.Shard::underlyingId));
+        this.shardsByRoute = plan.placements().keySet().stream()
+                .collect(Collectors.toUnmodifiableMap(plan::route, shard -> shard));
     }
 
     Topology build(String... sources) {
@@ -239,19 +242,16 @@ final class ShadowTopology {
         }
 
         private Reason apply(CanonicalObservation observation, long ts) {
-            long published = observation.clocks().upstreamPublishedAt().toEpochMilli();
-            if (published < 0 || observation.clocks().upstreamPublishedAt()
-                    .isBefore(observation.clocks().knownAt().minus(dedupRetention))) {
-                return Reason.OUTSIDE_RETENTION;
-            }
             String key = observation.id().toString();
-            String content = MbdcObservationDecoder.digest(encode(java.util.List.of(observation.instrument(),
-                    observation.body(), observation.clocks().marketAt(), observation.clocks().source())));
+            var clocks = observation.clocks();
+            String content = MbdcObservationDecoder.digest(encode(java.util.Arrays.asList(observation.instrument(),
+                    observation.body(), clocks.marketAt(), clocks.exchangeAt(), clocks.lastTradeAt(),
+                    clocks.providerAt(), clocks.upstreamReceivedAt(), clocks.upstreamPublishedAt(), clocks.source())));
             Instant knownAt = observation.clocks().knownAt();
-            try (var versions = seen.fetch(key, knownAt.minus(dedupRetention), knownAt.plusSeconds(2))) {
+            try (var versions = seen.fetch(key, knownAt.minus(dedupRetention), knownAt.plus(dedupRetention))) {
                 if (versions.hasNext()) {
                     var previous = versions.next();
-                    return previous.key == published && read(previous.value, Seen.class).fingerprint().equals(content)
+                    return read(previous.value, Seen.class).fingerprint().equals(content)
                             ? Reason.DUPLICATE : Reason.CONFLICTING_EVENT;
                 }
             }
@@ -265,7 +265,7 @@ final class ShadowTopology {
                 send("context-sink-v1", observation.instrument().underlyingId().toString(),
                         new JournalEntry(1, fingerprint, observation), ts);
             }
-            seen.put(key, encode(new Seen(content)), published);
+            seen.put(key, encode(new Seen(content)), knownAt.toEpochMilli());
             return Reason.ACCEPTED;
         }
     }
@@ -327,6 +327,16 @@ final class ShadowTopology {
             if (routed.version() != 1 || !fingerprint.equals(routed.planFingerprint())
                     || partition(topics.shards(), record.key(), record.value(), plan.partitions()) != coordinate().partition()) {
                 throw new IllegalStateException("Wrong shadow route epoch or partition");
+            }
+            var instrument = routed.observation().instrument();
+            requireObservation(routed.observation());
+            var shard = shardsByRoute.get(record.key());
+            boolean matches = shard != null && (instrument.product() == Product.OPTION
+                    ? routed.contextVersion() == null && shard.equals(plan.optionShard(instrument))
+                    : routed.contextVersion() != null && topics.context().equals(routed.contextVersion().topic())
+                            && shard.underlyingId().equals(instrument.underlyingId()));
+            if (!matches || !routed.observation().quality().eligible()) {
+                throw new IllegalStateException("Observation cannot enter the selected shard");
             }
             String key = record.key() + "/" + routed.observation().instrument().canonicalId();
             Reason decision = apply(key, routed.observation(), record.value());

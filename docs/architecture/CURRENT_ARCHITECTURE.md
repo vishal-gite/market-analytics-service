@@ -1,5 +1,7 @@
 # Current Service 2 architecture
 
+Prompt 5.1 tightened continuous reference/session eligibility, replay dedup, shard admission and retained-offset startup checks. The result is still an opt-in shadow path. The [review tracker](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review) records the gaps between this path and the target calculation handoff.
+
 ## Current opt-in Batch 1 shadow path
 
 The legacy path remains the default. The explicitly enabled shadow pipeline uses its own Kafka group, topics and changelogs.

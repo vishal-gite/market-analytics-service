@@ -93,6 +93,30 @@ class ShadowFoundationTest {
     }
 
     @Test
+    void candleRequiresOneReferenceAndSessionAcrossEntireBucket() throws IOException {
+        var spot = entry(binding(SPOT, "kite", 101, Product.SPOT, null), START, null, START);
+        var call = binding(CALL, "kite", 201, Product.OPTION, Side.CE);
+        var firstHalf = entry(call, START, START.plusSeconds(25), START);
+        var secondHalf = entry(call, START.plusSeconds(35), null, START);
+        var bar = fixture("frozen-candle.json");
+        var input = new MbdcObservationDecoder.Input(CANDLES, 0, 1, CALL.toString(), NOW.toEpochMilli());
+        byte[] body = envelope("CANDLE_ONE_MINUTE", bar, bar, 0, null);
+        var referencesWithGap = new ReferenceSnapshot(new ReferenceSnapshot.Manifest(
+                "binding-gap", List.of(spot, firstHalf, secondHalf), sessions()));
+        assertThat(new MbdcObservationDecoder(JSON, referencesWithGap).decode(input, body, NOW)
+                .observation().quality().reason()).isEqualTo(Reason.MISSING_REFERENCE);
+
+        var complete = entry(call, START, null, START);
+        var split = List.of(
+                new ReferenceSnapshot.Session("NSE", "TEST", START, START.plusSeconds(25), START),
+                new ReferenceSnapshot.Session("NSE", "TEST", START.plusSeconds(35), NOW, START));
+        var sessionsWithGap = new ReferenceSnapshot(new ReferenceSnapshot.Manifest(
+                "session-gap", List.of(spot, complete), split));
+        assertThat(new MbdcObservationDecoder(JSON, sessionsWithGap).decode(input, body, NOW)
+                .observation().quality().reason()).isEqualTo(Reason.OUTSIDE_SESSION);
+    }
+
+    @Test
     void alignmentRejectsStaleInputsAndSkewAndRespectsKnownCut() throws IOException {
         var decoder = new MbdcObservationDecoder(JSON, references());
         var root = fixture("frozen-normalized-tick.json");
@@ -100,12 +124,14 @@ class ShadowFoundationTest {
         ((ObjectNode) root.get("metadata")).put("eventId", UUID.randomUUID().toString());
         ((ObjectNode) root.get("payload")).put("exchangeTimestamp", START.plusSeconds(8).toString());
         var second = decode(decoder, root, SPOT.toString()).observation();
-        var history = new ShardHistory(List.of()).add(second, 2).add(first, 2);
+        var history = new ShardHistory(List.of(second, first));
         var old = history.select(SPOT, START.plusSeconds(3), NOW, Duration.ofSeconds(2));
         var recent = history.select(SPOT, START.plusSeconds(9), NOW, Duration.ofSeconds(2));
         assertThat(old.observation()).isEqualTo(first);
         assertThat(recent.observation()).isEqualTo(second);
         assertThat(ShardHistory.align(old, recent, Duration.ofSeconds(1)).reason()).isEqualTo(Reason.EXCESSIVE_SKEW);
+        assertThat(ShardHistory.alignOption(old, recent, Duration.ofSeconds(10)).reason())
+                .isEqualTo(Reason.IDENTITY_CONFLICT);
         assertThat(history.select(SPOT, NOW, NOW, Duration.ofSeconds(1)).reason()).isEqualTo(Reason.STALE_INPUT);
         assertThat(history.select(SPOT, NOW, NOW.minusNanos(1), Duration.ofSeconds(1)).observation()).isNull();
     }
@@ -122,11 +148,61 @@ class ShadowFoundationTest {
     }
 
     @Test
+    void repairedReferenceReplaysSameSourceAndRejectsMisroutedOption() throws IOException {
+        var source = fixture("frozen-normalized-tick.json");
+        ((ObjectNode) source.get("metadata")).put("canonicalInstrumentId", CALL.toString()).put("instrumentToken", 201);
+        ((ObjectNode) source.get("payload")).put("instrumentToken", 201);
+        byte[] original = JSON.writeValueAsBytes(source);
+        var plan = routing(1);
+        var unresolved = new ReferenceSnapshot(new ReferenceSnapshot.Manifest("unresolved",
+                List.of(entry(binding(SPOT, "kite", 101, Product.SPOT, null), START, null, START)), sessions()));
+        var keys = Serdes.String();
+        var bytes = Serdes.ByteArray();
+        var firstTopics = ShadowTopology.Topics.from("s2-shadow-before", plan.epoch());
+        try (var first = referenceReplayDriver(plan, firstTopics, unresolved, "before")) {
+            first.createInputTopic(TICKS, keys.serializer(), bytes.serializer()).pipeInput(CALL.toString(), original, NOW);
+            var record = first.createOutputTopic(firstTopics.rejected(), keys.deserializer(), bytes.deserializer()).readValue();
+            var rejection = JSON.readValue(record, MbdcObservationDecoder.Disposition.class);
+            assertThat(rejection.reason()).isEqualTo(Reason.MISSING_REFERENCE);
+            assertThat(rejection.replayAfterReferenceRepair()).isTrue();
+            assertThat(rejection.offset()).isZero();
+        }
+        var repairedTopics = ShadowTopology.Topics.from("s2-shadow-repaired", plan.epoch());
+        try (var repaired = referenceReplayDriver(plan, repairedTopics, references(), "repaired")) {
+            var input = repaired.createInputTopic(TICKS, keys.serializer(), bytes.serializer());
+            input.pipeInput(CALL.toString(), original, NOW);
+            input.pipeInput(SPOT.toString(), JSON.writeValueAsBytes(fixture("frozen-normalized-tick.json")), NOW);
+            String route = plan.route(new RoutingPlan.Shard(SPOT, EXPIRY, 10));
+            var store = repaired.<String, byte[]>getKeyValueStore(ShadowTopology.TIMELINES);
+            var call = ShardQuoteStore.readHistory(store, route + "/" + CALL, JSON)
+                    .select(CALL, START.plusSeconds(3), NOW, Duration.ofSeconds(2));
+            var spot = ShardQuoteStore.readHistory(store, route + "/" + SPOT, JSON)
+                    .select(SPOT, START.plusSeconds(3), NOW, Duration.ofSeconds(2));
+            assertThat(ShardHistory.alignOption(call, spot, Duration.ZERO).reason()).isEqualTo(Reason.ACCEPTED);
+            String samePartitionWrongExpiry = plan.route(new RoutingPlan.Shard(SPOT, EXPIRY.plusMonths(1), 10));
+            var wrong = new ShadowTopology.Routed(1, "repaired", call.observation(), null, null);
+            var shardInput = repaired.createInputTopic(repairedTopics.shards(), keys.serializer(), bytes.serializer());
+            assertThatThrownBy(() -> shardInput.pipeInput(samePartitionWrongExpiry, JSON.writeValueAsBytes(wrong), NOW))
+                    .hasRootCauseMessage("Observation cannot enter the selected shard");
+        }
+    }
+
+    private TopologyTestDriver referenceReplayDriver(RoutingPlan plan, ShadowTopology.Topics topics,
+                                                     ReferenceSnapshot snapshot, String id) {
+        var properties = new Properties();
+        properties.put(StreamsConfig.APPLICATION_ID_CONFIG, id);
+        properties.put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "unused:9092");
+        properties.put(StreamsConfig.STATE_DIR_CONFIG, state.toString());
+        return new TopologyTestDriver(new ShadowTopology(JSON, snapshot, plan, topics, Clock.fixed(NOW, ZoneOffset.UTC),
+                new SimpleMeterRegistry(), id, 2, Duration.ofMinutes(1)).build(TICKS), properties, NOW);
+    }
+
+    @Test
     void topologyJournalsRoutesDeduplicatesAndOrdersCorrections() throws IOException {
         var plan = routing(1);
         var topics = ShadowTopology.Topics.from("s2-shadow-test", plan.epoch());
         var topology = new ShadowTopology(JSON, references(), plan, topics, Clock.fixed(NOW, ZoneOffset.UTC),
-                new SimpleMeterRegistry(), "test-fingerprint", 2, Duration.ofHours(1)).build(TICKS, CANDLES, CORRECTED);
+                new SimpleMeterRegistry(), "test-fingerprint", 2, Duration.ofMinutes(1)).build(TICKS, CANDLES, CORRECTED);
         var settings = new Properties();
         settings.put(StreamsConfig.APPLICATION_ID_CONFIG, "shadow-test");
         settings.put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "unused:9092");

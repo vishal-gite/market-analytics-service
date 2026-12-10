@@ -1,5 +1,7 @@
 # Testing and operational acceptance
 
+Prompt 5.1 adds continuous candle eligibility, unresolved-then-repaired replay, same-partition misrouting and option/spot alignment regressions. The load fixture deletes records only in its private Kafka cluster after stopping the shadow runtime and verifies that restart goes DOWN with `RETAINED_INPUT_GAP` and the committed position unchanged. The final combined Maven verification discovered 137 tests, passed 129, skipped the eight existing opt-in cases, and reported zero failures and zero errors. [Review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review)
+
 ## Batch 1 verification
 
 Run `mvn -o -Dtest=ShadowFoundationTest test` for frozen-record fixtures, canonical identity, clock separation, temporal selection, paired option placement, bounded timelines, durable dispositions and logical correction ordering. The fixtures use synthetic prices and identities and are based on pinned `EventMetadata`, `NormalizedTick`, `OrderBookDepth`, `CandleBar` and `CandleCorrectionRecord` shapes.

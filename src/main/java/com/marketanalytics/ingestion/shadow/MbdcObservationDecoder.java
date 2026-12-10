@@ -136,7 +136,9 @@ final class MbdcObservationDecoder {
                 return reject(input, value, eventId, schema, Reason.FUTURE_TIMESTAMP);
             }
             // This is local knowledge, not proof of original venue or historical availability.
-            var resolved = references.resolve(canonical, provider, token, effectiveAt, receivedAt);
+            Candle bar = body instanceof Correction c ? c.correctedCandle() : body instanceof Candle c ? c : null;
+            Instant through = bar == null ? effectiveAt : bar.bucketEndTime().minusNanos(1);
+            var resolved = references.resolve(canonical, provider, token, effectiveAt, through, receivedAt);
             if (resolved.binding() == null) {
                 return reject(input, value, eventId, schema, resolved.reason());
             }
@@ -147,14 +149,8 @@ final class MbdcObservationDecoder {
             if (policy == Reason.ACCEPTED && body instanceof Quote q && q.lastPrice().signum() == 0) {
                 policy = Reason.INVALID_MARKET_VALUE;
             }
-            Candle bar = body instanceof Correction c ? c.correctedCandle() : body instanceof Candle c ? c : null;
-            if (policy == Reason.ACCEPTED && bar != null) {
-                if (!bar.isClosed() || bar.isSynthetic()) {
-                    policy = Reason.BAR_NOT_ELIGIBLE;
-                } else {
-                    policy = references.resolve(resolved.binding().canonicalId(), resolved.binding().provider(), token,
-                            bar.bucketEndTime().minusNanos(1), receivedAt).reason();
-                }
+            if (policy == Reason.ACCEPTED && bar != null && (!bar.isClosed() || bar.isSynthetic())) {
+                policy = Reason.BAR_NOT_ELIGIBLE;
             }
             var source = new Source(input.topic(), input.partition(), input.offset(), input.key(), eventId, expected,
                     schema, token, text(metadata, "sourceInstanceId"), text(metadata, "traceId"),

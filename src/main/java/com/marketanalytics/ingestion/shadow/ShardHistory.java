@@ -4,7 +4,6 @@ import static com.marketanalytics.ingestion.shadow.CanonicalObservation.*;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
@@ -20,16 +19,6 @@ public record ShardHistory(List<CanonicalObservation> observations) {
 
     public ShardHistory {
         observations = List.copyOf(observations);
-    }
-
-    ShardHistory add(CanonicalObservation observation, int limit) {
-        if (observations.stream().anyMatch(earlier -> earlier.id().equals(observation.id()))) {
-            return this;
-        }
-        var sorted = new ArrayList<>(observations);
-        sorted.add(observation);
-        sorted.sort(ORDER);
-        return new ShardHistory(sorted.subList(Math.max(0, sorted.size() - limit), sorted.size()));
     }
 
     public record Selection(CanonicalObservation observation, Reason reason, Duration age) {}
@@ -60,5 +49,21 @@ public record ShardHistory(List<CanonicalObservation> observations) {
         }
         Duration skew = Duration.between(a.clocks().marketAt(), b.clocks().marketAt()).abs();
         return new Alignment(left, right, skew, skew.compareTo(maxSkew) <= 0 ? Reason.ACCEPTED : Reason.EXCESSIVE_SKEW);
+    }
+
+    /** Aligns an option with its canonical spot or same-maturity observed future. */
+    public static Alignment alignOption(Selection option, Selection context, Duration maxSkew) {
+        Alignment aligned = align(option, context, maxSkew);
+        if (aligned.reason() != Reason.ACCEPTED) {
+            return aligned;
+        }
+        Binding contract = option.observation().instrument();
+        Binding underlying = context.observation().instrument();
+        boolean match = contract.product() == Product.OPTION
+                && contract.underlyingId().equals(underlying.underlyingId())
+                && (underlying.product() == Product.SPOT
+                        && contract.underlyingId().equals(underlying.canonicalId())
+                    || underlying.product() == Product.FUTURE && contract.expiry().equals(underlying.expiry()));
+        return match ? aligned : new Alignment(option, context, aligned.skew(), Reason.IDENTITY_CONFLICT);
     }
 }

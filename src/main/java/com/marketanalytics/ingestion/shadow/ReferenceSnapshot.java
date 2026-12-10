@@ -70,6 +70,10 @@ public final class ReferenceSnapshot {
     }
 
     Resolution resolve(UUID canonical, String provider, long token, Instant at, Instant knownAt) {
+        return resolve(canonical, provider, token, at, at, knownAt);
+    }
+
+    Resolution resolve(UUID canonical, String provider, long token, Instant at, Instant through, Instant knownAt) {
         if (at == null || knownAt == null) {
             return new Resolution(null, Reason.CLOCK_UNVERIFIED);
         }
@@ -89,16 +93,21 @@ public final class ReferenceSnapshot {
         }
         Entry entry = matching.getFirst();
         Binding binding = entry.binding();
-        long qualified = tokens.get(new ProviderToken(binding.provider(), token)).stream()
-                .filter(candidate -> effective(candidate, at, knownAt)).limit(2).count();
-        if (qualified != 1) {
+        if (entry.effectiveTo() != null && !through.isBefore(entry.effectiveTo())) {
+            return new Resolution(binding, Reason.MISSING_REFERENCE);
+        }
+        boolean overlapping = tokens.get(new ProviderToken(binding.provider(), token)).stream()
+                .anyMatch(candidate -> candidate != entry && !candidate.knownAt().isAfter(knownAt)
+                        && !candidate.effectiveFrom().isAfter(through)
+                        && (candidate.effectiveTo() == null || candidate.effectiveTo().isAfter(at)));
+        if (overlapping) {
             return new Resolution(null, Reason.AMBIGUOUS_IDENTITY);
         }
-        if (entry.expiresAt() != null && !at.isBefore(entry.expiresAt())) {
+        if (entry.expiresAt() != null && !through.isBefore(entry.expiresAt())) {
             return new Resolution(binding, Reason.EXPIRED);
         }
         boolean open = sessions.getOrDefault(binding.exchange() + "/" + binding.segment(), List.of()).stream()
-                .anyMatch(session -> !at.isBefore(session.from()) && at.isBefore(session.to())
+                .anyMatch(session -> !at.isBefore(session.from()) && through.isBefore(session.to())
                         && !session.knownAt().isAfter(knownAt));
         return new Resolution(binding, open ? Reason.ACCEPTED : Reason.OUTSIDE_SESSION);
     }

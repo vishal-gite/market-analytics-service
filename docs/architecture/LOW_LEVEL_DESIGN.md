@@ -1,5 +1,7 @@
 # Service 2 low-level design
 
+The reviewed option alignment entry point is `ShardHistory.alignOption`. It requires an otherwise aligned pair with the correct canonical underlying and a spot or matching-maturity future. It consumes explicit selections made with event and knowledge cuts. This is a pure input-validation seam. The topology has no live numerical consumer or coordinated chain-cut assembler. [Review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review)
+
 ## Current Batch 1 shadow implementation
 
 The [shadow package](../../src/main/java/com/marketanalytics/ingestion/shadow) contains these components. Later sections document the target.
