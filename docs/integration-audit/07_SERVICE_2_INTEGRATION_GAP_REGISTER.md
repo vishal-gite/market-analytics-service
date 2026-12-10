@@ -1,5 +1,10 @@
 # 07 Service 2 integration gap register
 
+### Batch 1 reconciliation
+
+IC-01 through IC-04 are addressed for the verified shadow input families via the canonical decoder, qualified effective-date binding, distinct clocks, typed exact numbers and per-bucket correction versions. The original findings still apply to the legacy path. IC-06 is partly addressed by Kafka transactions, changelogs and reassign/restore evidence in the shadow path. Shared-broker qualification and target failure drills remain open. IC-05, IC-07 through IC-14 retain their dependencies where applicable; code-level ingestion does not establish actual reference availability, publisher coverage or Service 3 readiness. [Shadow contracts](../architecture/DATA_AND_EVENT_CONTRACTS.md#batch-1-shadow-wire-contract) · [Tracker](../11-roadmap/EXECUTION_TRACKER.md#batch-1-traceability)
+
+
 Counts are unique findings, including conditional limits and documentation. **3 critical, 5 high, 5 medium, 1 low.** Source behavior is provided separately from runtime effects. A conditionally unavailable module does not imply a defect in the frozen service.
 
 | ID / severity | Subsystem and expected contract | Actual S1 and S2 behavior, with source anchors | Consequence | Disposition / owner |

@@ -1,0 +1,271 @@
+package com.marketanalytics.ingestion.shadow;
+
+import static com.marketanalytics.ingestion.shadow.CanonicalObservation.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Properties;
+import java.util.UUID;
+import org.apache.kafka.common.serialization.Serdes;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.TopologyTestDriver;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.kafka.test.EmbeddedKafkaBroker;
+
+class ShadowFoundationTest {
+    static final Instant NOW = Instant.parse("2026-12-10T04:18:00Z");
+    static final String TICKS = "marketdata.ticks.normalized";
+    static final String CANDLES = "marketdata.candles.1m";
+    static final String CORRECTED = "marketdata.candles.corrected";
+    static final UUID SPOT = UUID.fromString("00000000-0000-4000-8000-000000000101");
+    static final UUID CALL = UUID.fromString("00000000-0000-4000-8000-000000000201");
+    static final UUID PUT = UUID.fromString("00000000-0000-4000-8000-000000000202");
+    static final UUID OTHER = UUID.fromString("00000000-0000-4000-8000-000000000301");
+    static final ObjectMapper JSON = ShadowConfiguration.codec(new ObjectMapper().findAndRegisterModules());
+    static final Instant START = Instant.parse("2026-12-10T04:15:00Z");
+    static final LocalDate EXPIRY = LocalDate.parse("2026-12-29");
+    @TempDir Path state;
+
+    @Test
+    void frozenTickPreservesWireClocksNullableAndExactValues() throws IOException {
+        var root = fixture("frozen-normalized-tick.json");
+        var decoder = new MbdcObservationDecoder(JSON, references());
+        var result = decode(decoder, root, SPOT.toString());
+        var o = result.observation();
+        assertThat(o.instrument().canonicalId()).isEqualTo(SPOT);
+        assertThat(o.clocks().marketAt()).isEqualTo("2026-12-10T04:15:02Z");
+        assertThat(o.clocks().lastTradeAt()).isEqualTo("2026-12-10T04:15:01Z");
+        assertThat(o.clocks().upstreamPublishedAt().getNano()).isEqualTo(123456789);
+        assertThat(o.clocks().providerAt()).isNull();
+        assertThat(o.quality().historicallyKnown()).isFalse();
+        var q = (Quote) o.body();
+        assertThat(q.openInterest()).isNull();
+        assertThat(q.averagePrice()).isEqualByComparingTo("101.025");
+        assertThat(q.marketDepth().asks().getFirst().orderCount()).isEqualTo(3);
+
+        var p = (ObjectNode) root.get("payload");
+        p.put("timestampSource", "INGRESS_FALLBACK").putNull("lastTradedTimestamp").putNull("marketDepth");
+        var fallback = decode(decoder, root, SPOT.toString()).observation();
+        assertThat(fallback.clocks().marketAt()).isNull();
+        assertThat(((Quote) fallback.body()).marketDepth()).isNull();
+        assertThat(fallback.quality().reason()).isEqualTo(Reason.CLOCK_UNVERIFIED);
+
+        ((ObjectNode) root.get("metadata")).put("schemaVersion", 99);
+        assertThat(decode(decoder, root, SPOT.toString()).disposition().reason()).isEqualTo(Reason.SCHEMA_VERSION);
+        ((ObjectNode) root.get("metadata")).put("schemaVersion", 1);
+        p.put("openInterest", -1);
+        assertThat(decode(decoder, root, SPOT.toString()).disposition().reason()).isEqualTo(Reason.MALFORMED);
+    }
+
+    @Test
+    void identityUsesProviderEffectiveTimeAndKnownTime() throws IOException {
+        var initial = entry(binding(SPOT, "kite", 101, Product.SPOT, null), START.minusSeconds(5), START.plusSeconds(30), START);
+        var reused = entry(binding(CALL, "kite", 101, Product.OPTION, Side.CE), START.plusSeconds(30), null, START.plusSeconds(40));
+        var other = entry(binding(OTHER, "dhan", 101, Product.SPOT, null), START, null, START);
+        var snapshot = new ReferenceSnapshot(new ReferenceSnapshot.Manifest("test", List.of(initial, reused, other), sessions()));
+        assertThat(snapshot.resolve(null, "kite", 101, START.plusSeconds(29), NOW).binding().canonicalId()).isEqualTo(SPOT);
+        assertThat(snapshot.resolve(null, "kite", 101, START.plusSeconds(31), START.plusSeconds(39)).reason()).isEqualTo(Reason.MISSING_REFERENCE);
+        assertThat(snapshot.resolve(null, "kite", 101, START.plusSeconds(31), NOW).binding().canonicalId()).isEqualTo(CALL);
+        assertThat(snapshot.resolve(null, "dhan", 101, START.plusSeconds(32), NOW).binding().canonicalId()).isEqualTo(OTHER);
+        assertThat(snapshot.resolve(CALL, "dhan", 101, START.plusSeconds(32), NOW).reason()).isEqualTo(Reason.IDENTITY_CONFLICT);
+        var expired = entry(binding(CALL, "kite", 101, Product.OPTION, Side.CE), START.plusSeconds(30), null, START);
+        expired = new ReferenceSnapshot.Entry(expired.binding(), expired.effectiveFrom(), null, START, START.plusSeconds(35));
+        var expiration = new ReferenceSnapshot(new ReferenceSnapshot.Manifest("test", List.of(initial, expired), sessions()));
+        assertThat(expiration.resolve(CALL, "kite", 101, START.plusSeconds(35), NOW).reason()).isEqualTo(Reason.EXPIRED);
+        var root = fixture("frozen-normalized-tick.json");
+        ((ObjectNode) root.get("metadata")).putNull("canonicalInstrumentId");
+        var decoder = new MbdcObservationDecoder(JSON, snapshot);
+        assertThat(decode(decoder, root, "kite:101").observation().instrument().canonicalId()).isEqualTo(SPOT);
+        assertThat(decode(decoder, root, "dhan:101").disposition().reason()).isEqualTo(Reason.IDENTITY_CONFLICT);
+    }
+
+    @Test
+    void alignmentRejectsStaleInputsAndSkewAndRespectsKnownCut() throws IOException {
+        var decoder = new MbdcObservationDecoder(JSON, references());
+        var root = fixture("frozen-normalized-tick.json");
+        var first = decode(decoder, root, SPOT.toString()).observation();
+        ((ObjectNode) root.get("metadata")).put("eventId", UUID.randomUUID().toString());
+        ((ObjectNode) root.get("payload")).put("exchangeTimestamp", START.plusSeconds(8).toString());
+        var second = decode(decoder, root, SPOT.toString()).observation();
+        var history = new ShardHistory(List.of()).add(second, 2).add(first, 2);
+        var old = history.select(SPOT, START.plusSeconds(3), NOW, Duration.ofSeconds(2));
+        var recent = history.select(SPOT, START.plusSeconds(9), NOW, Duration.ofSeconds(2));
+        assertThat(old.observation()).isEqualTo(first);
+        assertThat(recent.observation()).isEqualTo(second);
+        assertThat(ShardHistory.align(old, recent, Duration.ofSeconds(1)).reason()).isEqualTo(Reason.EXCESSIVE_SKEW);
+        assertThat(history.select(SPOT, NOW, NOW, Duration.ofSeconds(1)).reason()).isEqualTo(Reason.STALE_INPUT);
+        assertThat(history.select(SPOT, NOW, NOW.minusNanos(1), Duration.ofSeconds(1)).observation()).isNull();
+    }
+
+    @Test
+    void placementPairsSidesAndRejectsInvalidPartitions() {
+        var plan = routing(2);
+        var call = binding(CALL, "kite", 201, Product.OPTION, Side.CE);
+        var put = binding(PUT, "kite", 202, Product.OPTION, Side.PE);
+        assertThat(plan.route(plan.optionShard(call))).isEqualTo(plan.route(plan.optionShard(put)));
+        assertThat(plan.placements().values()).containsExactlyInAnyOrder(0, 1);
+        assertThatThrownBy(() -> RoutingPlan.from("test", 1, BigDecimal.TEN,
+                List.of(new RoutingPlan.Placement(plan.optionShard(call), 1)))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void topologyJournalsRoutesDeduplicatesAndOrdersCorrections() throws IOException {
+        var plan = routing(1);
+        var topics = ShadowTopology.Topics.from("s2-shadow-test", plan.epoch());
+        var topology = new ShadowTopology(JSON, references(), plan, topics, Clock.fixed(NOW, ZoneOffset.UTC),
+                new SimpleMeterRegistry(), "test-fingerprint", 2, Duration.ofHours(1)).build(TICKS, CANDLES, CORRECTED);
+        var settings = new Properties();
+        settings.put(StreamsConfig.APPLICATION_ID_CONFIG, "shadow-test");
+        settings.put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "unused:9092");
+        settings.put(StreamsConfig.STATE_DIR_CONFIG, state.toString());
+        try (var driver = new TopologyTestDriver(topology, settings, NOW)) {
+            var keys = Serdes.String();
+            var bytes = Serdes.ByteArray();
+            var ticks = driver.createInputTopic(TICKS, keys.serializer(), bytes.serializer());
+            var candles = driver.createInputTopic(CANDLES, keys.serializer(), bytes.serializer());
+            var corrections = driver.createInputTopic(CORRECTED, keys.serializer(), bytes.serializer());
+            var journal = driver.createOutputTopic(topics.journal(), keys.deserializer(), bytes.deserializer());
+            var progress = driver.createOutputTopic(topics.progress(), keys.deserializer(), bytes.deserializer());
+            var disposition = driver.createOutputTopic(topics.rejected(), keys.deserializer(), bytes.deserializer());
+            var spot = fixture("frozen-normalized-tick.json");
+            byte[] first = JSON.writeValueAsBytes(spot);
+            ticks.pipeInput(SPOT.toString(), first, NOW);
+            ((ObjectNode) spot.get("metadata")).put("eventId", UUID.randomUUID().toString());
+            ticks.pipeInput(SPOT.toString(), JSON.writeValueAsBytes(spot), NOW);
+            ticks.pipeInput(SPOT.toString(), first, NOW);
+            var changedEnvelope = (ObjectNode) JSON.readTree(first);
+            ((ObjectNode) changedEnvelope.get("metadata")).put("timestamp", NOW.toString());
+            ticks.pipeInput(SPOT.toString(), JSON.writeValueAsBytes(changedEnvelope), NOW);
+            ((ObjectNode) spot.get("metadata")).put("eventId", UUID.randomUUID().toString());
+            ((ObjectNode) spot.get("payload")).put("exchangeTimestamp", START.plusSeconds(1).toString());
+            ticks.pipeInput(SPOT.toString(), JSON.writeValueAsBytes(spot), NOW);
+            ((ObjectNode) spot.get("metadata")).put("eventId", UUID.randomUUID().toString());
+            ((ObjectNode) spot.get("payload")).put("exchangeTimestamp", START.plusSeconds(4).toString());
+            ticks.pipeInput(SPOT.toString(), JSON.writeValueAsBytes(spot), NOW);
+            ticks.pipeInput(SPOT.toString(), new byte[]{1}, NOW);
+            var committed = journal.readValuesToList();
+            assertThat(committed).hasSize(6);
+            assertThat(JSON.readValue(disposition.readValue(), MbdcObservationDecoder.Disposition.class).reason()).isEqualTo(Reason.MALFORMED);
+            String shard = plan.route(plan.optionShard(binding(CALL, "kite", 201, Product.OPTION, Side.CE)));
+            var timeline = ShardQuoteStore.readHistory(driver.getKeyValueStore(ShadowTopology.TIMELINES),
+                    shard + "/" + SPOT, JSON);
+            assertThat(timeline.observations()).extracting(o -> o.clocks().marketAt())
+                    .containsExactly(START.plusSeconds(2), START.plusSeconds(4));
+
+            var bar = fixture("frozen-candle.json");
+            candles.pipeInput(CALL.toString(), envelope("CANDLE_ONE_MINUTE", bar, bar, 0, null), NOW);
+            UUID correction = UUID.randomUUID();
+            byte[] version2 = envelope("CANDLE_CORRECTED", bar, bar, 2, correction);
+            corrections.pipeInput(CALL.toString(), version2, NOW);
+            corrections.pipeInput(CALL.toString(), envelope("CANDLE_CORRECTED", bar, bar, 2, correction), NOW);
+            corrections.pipeInput(CALL.toString(), envelope("CANDLE_CORRECTED", bar, bar, 2, UUID.randomUUID()), NOW);
+            corrections.pipeInput(CALL.toString(), envelope("CANDLE_CORRECTED", bar, bar, 1, UUID.randomUUID()), NOW);
+            candles.pipeInput(CALL.toString(), envelope("CANDLE_ONE_MINUTE", bar, bar, 0, null), NOW);
+
+            var stored = driver.<String, byte[]>getWindowStore(ShadowTopology.CANDLES)
+                    .fetch(shard + "/" + CALL + "/kite/201/ONE_MINUTE", START.toEpochMilli());
+            assertThat(JSON.readValue(stored, ShadowTopology.StoredBar.class).sequence()).isEqualTo(2);
+            var decisions = new java.util.ArrayList<Reason>();
+            for (byte[] message : progress.readValuesToList()) {
+                decisions.add(JSON.readValue(message, ShadowTopology.Progress.class).disposition());
+            }
+            assertThat(decisions).contains(Reason.DUPLICATE, Reason.CONFLICTING_EVENT,
+                    Reason.CONFLICTING_CORRECTION, Reason.STALE_CORRECTION);
+
+            var mismatched = new ShadowTopology.JournalEntry(1, "different-deployment",
+                    JSON.readValue(committed.getFirst(), ShadowTopology.JournalEntry.class).observation());
+            var ingressJournal = driver.createInputTopic(topics.journal(), keys.serializer(), bytes.serializer());
+            assertThatThrownBy(() -> ingressJournal.pipeInput(SPOT.toString(), JSON.writeValueAsBytes(mismatched), NOW))
+                    .hasRootCauseMessage("Wrong shadow journal epoch");
+        }
+    }
+
+    static RoutingPlan routing(int partitions) {
+        return RoutingPlan.from("test", partitions, BigDecimal.TEN, List.of(
+                new RoutingPlan.Placement(new RoutingPlan.Shard(SPOT, EXPIRY, 10), 0),
+                new RoutingPlan.Placement(new RoutingPlan.Shard(SPOT, EXPIRY.plusMonths(1), 10), partitions - 1)));
+    }
+
+    static ReferenceSnapshot references() {
+        return new ReferenceSnapshot(new ReferenceSnapshot.Manifest("test", List.of(
+                entry(binding(SPOT, "kite", 101, Product.SPOT, null), START, null, START),
+                entry(binding(CALL, "kite", 201, Product.OPTION, Side.CE), START, null, START),
+                entry(binding(PUT, "kite", 202, Product.OPTION, Side.PE), START, null, START)), sessions()));
+    }
+
+    private static ReferenceSnapshot.Entry entry(Binding b, Instant from, Instant to, Instant known) {
+        return new ReferenceSnapshot.Entry(b, from, to, known, b.expiry() == null ? null : NOW.plus(Duration.ofDays(30)));
+    }
+
+    private static List<ReferenceSnapshot.Session> sessions() {
+        return List.of(new ReferenceSnapshot.Session("NSE", "TEST", START, NOW.plusSeconds(1), START.minusSeconds(10)));
+    }
+
+    private static Binding binding(UUID id, String provider, long token, Product product, Side side) {
+        return new Binding(id, product == Product.SPOT ? id : SPOT, provider, token, "NSE", "TEST",
+                "SYNTHETIC", product, product == Product.SPOT ? null : EXPIRY, side == null ? null : BigDecimal.valueOf(100),
+                side, new BigDecimal("0.05"), 1, "test-v1");
+    }
+
+    static ObjectNode fixture(String file) throws IOException {
+        try (var stream = ShadowFoundationTest.class.getResourceAsStream("/mbdc/" + file)) {
+            return (ObjectNode) JSON.readTree(stream);
+        }
+    }
+
+    static void startIsolatedBroker(EmbeddedKafkaBroker broker) {
+        String shared = EmbeddedKafkaBroker.SPRING_EMBEDDED_KAFKA_BROKERS;
+        String isolated = "s2.shadow.test-brokers";
+        String previousShared = System.getProperty(shared);
+        String previousIsolated = System.getProperty(isolated);
+        try {
+            broker.brokerListProperty(isolated).afterPropertiesSet();
+        } finally {
+            restoreProperty(shared, previousShared);
+            restoreProperty(isolated, previousIsolated);
+        }
+    }
+
+    private static void restoreProperty(String property, String previous) {
+        if (previous == null) {
+            System.clearProperty(property);
+        } else {
+            System.setProperty(property, previous);
+        }
+    }
+
+    static byte[] envelope(String type, ObjectNode original, ObjectNode corrected, int sequence, UUID correction) throws IOException {
+        var root = fixture("frozen-normalized-tick.json");
+        ((ObjectNode) root.get("metadata")).put("eventId", UUID.randomUUID().toString()).put("eventType", type)
+                .put("instrumentToken", 201).put("canonicalInstrumentId", CALL.toString()).put("timestamp", NOW.toString());
+        if (correction == null) {
+            root.set("payload", original);
+        } else {
+            var payload = root.putObject("payload");
+            payload.put("instrumentToken", 201).put("correctionId", correction.toString()).put("correctionSequence", sequence)
+                    .put("appliedAt", NOW.toString()).put("reason", "test").put("bucketStartTime", START.toString())
+                    .put("timeFrame", "ONE_MINUTE");
+            payload.set("originalCandle", original);
+            payload.set("correctedCandle", corrected);
+        }
+        return JSON.writeValueAsBytes(root);
+    }
+
+    private static MbdcObservationDecoder.Result decode(MbdcObservationDecoder decoder, ObjectNode root, String key) throws IOException {
+        return decoder.decode(new MbdcObservationDecoder.Input(TICKS, 1, 2, key, NOW.toEpochMilli()),
+                JSON.writeValueAsBytes(root), NOW);
+    }
+}

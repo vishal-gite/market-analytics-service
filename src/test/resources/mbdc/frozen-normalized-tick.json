@@ -1,0 +1,33 @@
+{
+  "metadata": {
+    "eventId": "97044de2-14b1-495a-a33b-9793bd288c12",
+    "eventType": "TICK_NORMALIZED",
+    "schemaVersion": 1,
+    "instrumentToken": 101,
+    "timestamp": "2026-12-10T04:15:03.123456789Z",
+    "producerEpochNanos": 123456789,
+    "traceId": "0000000123",
+    "sourceInstanceId": "synthetic-test",
+    "canonicalInstrumentId": "00000000-0000-4000-8000-000000000101"
+  },
+  "payload": {
+    "instrumentToken": 101,
+    "systemIngressTimestamp": "2026-12-10T04:15:03Z",
+    "lastPrice": 101.05,
+    "lastTradedQuantity": 2,
+    "totalVolume": 1200,
+    "averagePrice": 101.025,
+    "openInterest": null,
+    "oiDayHigh": null,
+    "oiDayLow": null,
+    "exchangeTimestamp": "2026-12-10T04:15:02Z",
+    "timestampSource": "EXCHANGE_WIRE",
+    "marketDepth": {
+      "bids": [{"quantity": 10, "price": 101.00, "orderCount": 2}],
+      "asks": [{"quantity": 20, "price": 101.10, "orderCount": 3}]
+    },
+    "totalBuyQuantity": 330,
+    "totalSellQuantity": 360,
+    "lastTradedTimestamp": "2026-12-10T04:15:01Z"
+  }
+}

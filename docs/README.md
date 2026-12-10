@@ -1,5 +1,7 @@
 # Documentation index
 
+Batch 1 adds an [opt-in implemented shadow pipeline](architecture/CURRENT_ARCHITECTURE.md#current-opt-in-batch-1-shadow-path). Its [contracts](architecture/DATA_AND_EVENT_CONTRACTS.md#batch-1-shadow-wire-contract), [runbook](09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations) and [verification](architecture/TESTING_STRATEGY.md#batch-1-verification) are the entry points for review.
+
 The repository uses domain collections while retaining stable links to the four completed review stages. Source and reported test results describe the current baseline. The architecture and roadmap describe a proposed future implementation.
 
 | Domain | Canonical entry points |

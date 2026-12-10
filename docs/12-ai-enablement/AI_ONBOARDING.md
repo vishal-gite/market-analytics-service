@@ -1,5 +1,7 @@
 # AI onboarding
 
+For shadow implementation or review, follow the [Batch 1 traceability](../11-roadmap/EXECUTION_TRACKER.md#batch-1-traceability) and [shadow runbook](../09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations). The current topology and target chain/historical processing have different acceptance gates.
+
 Read in this order before editing:
 
 1. [Root README](../../README.md) and [AGENTS.md](../../AGENTS.md).

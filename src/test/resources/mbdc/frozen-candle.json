@@ -1,0 +1,16 @@
+{
+  "instrumentToken": 201,
+  "bucketStartTime": "2026-12-10T04:15:00Z",
+  "bucketEndTime": "2026-12-10T04:16:00Z",
+  "timeFrame": "ONE_MINUTE",
+  "open": 100.00,
+  "high": 104.00,
+  "low": 97.00,
+  "close": 101.00,
+  "volume": 12000,
+  "openInterest": null,
+  "tickCount": 120,
+  "isClosed": true,
+  "isSynthetic": false,
+  "generatedAt": "2026-12-10T04:16:01Z"
+}

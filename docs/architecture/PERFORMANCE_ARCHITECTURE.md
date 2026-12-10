@@ -1,5 +1,17 @@
 # Performance architecture
 
+## Batch 1 resource envelope and evidence
+
+**IMPLEMENTED.** Default one thread (maximum eight), 250 records per poll, 50 ms Kafka commit interval, 32 quotes per shard-local instrument (maximum 64), one-hour source-ID retention (configurable), and seven-day candle-version state eligibility. Manifest limits are 8 MiB, 10,000 bindings, 1,024 sessions, 2,048 placements, 64 context targets per underlying and 20,000 conservatively counted shard-state keys. Upstream declarations are 16/8/8/8/4 partitions for ticks/1m/5m/15m/corrections. Deployments must verify actual values.
+
+**ESTIMATE.** Compute the provisioned data-topic cap as the sum of `retention.bytes × replica count` across all topic partitions. Runtime startup defaults to a 4 GiB cap for the five shadow data topics. Kafka segment overshoot, internal changelogs, S1 areas and local RocksDB have separate budgets. Journal growth begins at ingress rate × serialized journal bytes × retention seconds. Context growth also multiplies by actual configured fan-out. A proposed 48-hour window is workload-dependent. Observe the disk and retention horizon against worst lag ahead of activation.
+
+**MEASURED, isolated fixture.** On Windows and Java 21.0.9 with an Intel i7-1355U (10 cores, 12 logical processors, 15.7 GiB RAM), the opt-in runtime used one embedded Kafka 3.7.1 broker at RF1 and two Streams threads to handle 2,000 synthetic spot observations on one hot input partition with fan-out to two shard partitions. Submission was 999 events/s. All 2,000 journal and 4,000 shard-progress records arrived with zero unexpected dispositions. The drain-inclusive shard-progress rate was 357/s, equivalent to about 178 fully fanned-out observations/s. The mean wire sizes were 841 bytes for the source and 1,613 for the journal. Submission to read-committed visibility on both shards measured p50 8.61 s, p95 9.06 s, p99 9.22 s, p99.9 9.23 s and max 9.24 s. Aggregate JVM CPU time including broker was 69.8 s. The workload drained with backlog and fell short of sustained processing at the arrival rate.
+
+The first trial exposed full-quote-history serialization on every update. The revised owner writes one bounded per-observation row and evicts the oldest row when necessary. The measurements above use the revised storage layout. Test warm-up and broker/processor resource sharing limit cross-run comparisons. [Load test](../../src/test/java/com/marketanalytics/ingestion/shadow/ShadowLoadTest.java)
+
+**NOT VERIFIED.** Sustained capacity, larger bursts, pure processor latency, heap/off-heap/disk growth, broker transaction overhead, changelog amplification, restore distributions and shared broker overhead remain open. Run the benchmark independently before choosing buffer, retention or scale settings. No financial kernel runs in this workload.
+
 All capacity numbers in this document are planning estimates and acceptance targets. No workload benchmark was executed during Prompt 4. Existing reported tests/live traces are insufficient for a throughput SLA. [Prior evidence](../archive/SERVICE-2-IMPLEMENTATION-STATUS.md) · [HLD profiles](HIGH_LEVEL_DESIGN.md#deployment-evolution)
 
 ## Workload equations

@@ -1,0 +1,86 @@
+package com.marketanalytics.ingestion.shadow;
+
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import org.apache.kafka.streams.Topology;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration(proxyBeanMethods = false)
+@ConditionalOnProperty(prefix = "analytics.shadow", name = "enabled", havingValue = "true")
+@EnableConfigurationProperties(ShadowConfiguration.Settings.class)
+class ShadowConfiguration {
+    @ConfigurationProperties("analytics.shadow")
+    record Settings(String bootstrapServers,
+                    @DefaultValue("s2-shadow") String namespace,
+                    Path manifest,
+                    @DefaultValue("./.s2-streams") Path stateDirectory,
+                    @DefaultValue("false") boolean bootstrapFromEarliest,
+                    @DefaultValue("1") int threads,
+                    @DefaultValue("32") int quoteHistory,
+                    @DefaultValue("1h") Duration dedupRetention,
+                    @DefaultValue("4294967296") long topicBudgetBytes,
+                    @DefaultValue({"marketdata.ticks.normalized", "marketdata.candles.1m",
+                            "marketdata.candles.5m", "marketdata.candles.15m", "marketdata.candles.corrected"})
+                    List<String> sourceTopics) {
+        Settings {
+            if (bootstrapServers == null || bootstrapServers.isBlank() || manifest == null
+                    || !namespace.matches("s2-shadow[a-z0-9-]{0,35}") || threads < 1 || threads > 8
+                    || quoteHistory < 1 || quoteHistory > 64 || dedupRetention.compareTo(Duration.ofMinutes(1)) < 0
+                    || dedupRetention.compareTo(Duration.ofDays(2)) > 0
+                    || topicBudgetBytes < 1_048_576L
+                    || sourceTopics.isEmpty() || sourceTopics.stream().anyMatch(t -> !MbdcObservationDecoder.isObservationTopic(t))
+                    || sourceTopics.stream().distinct().count() != sourceTopics.size()) {
+                throw new IllegalArgumentException("Invalid shadow runtime configuration");
+            }
+        }
+    }
+
+    record Deployment(String epoch, int partitions, BigDecimal strikeBucketWidth,
+                      List<RoutingPlan.Placement> placements, ReferenceSnapshot.Manifest references) {}
+
+    static ObjectMapper codec(ObjectMapper base) {
+        return base.copy()
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    }
+
+    @Bean
+    ShadowRuntime shadowMarketState(Settings settings, ObjectMapper mapper, MeterRegistry metrics) throws java.io.IOException {
+        ObjectMapper json = codec(mapper);
+        if (Files.size(settings.manifest()) > 8 * 1024 * 1024) {
+            throw new IllegalArgumentException("Shadow deployment manifest exceeds 8 MiB");
+        }
+        byte[] manifest = Files.readAllBytes(settings.manifest());
+        if (manifest.length > 8 * 1024 * 1024) {
+            throw new IllegalArgumentException("Shadow deployment manifest exceeds 8 MiB");
+        }
+        Deployment config = json.readValue(manifest, Deployment.class);
+        var routing = RoutingPlan.from(config.epoch(), config.partitions(), config.strikeBucketWidth(), config.placements());
+        var references = new ReferenceSnapshot(config.references());
+        routing.validateReferences(config.references());
+        var topics = ShadowTopology.Topics.from(settings.namespace(), config.epoch());
+        // Include state-shaping policies so inconsistent workers cannot share an active epoch.
+        String fingerprint = MbdcObservationDecoder.digest(json.writeValueAsBytes(List.of(
+                MbdcObservationDecoder.digest(manifest), settings.quoteHistory(), settings.dedupRetention().toMillis(),
+                settings.sourceTopics().stream().sorted().toList())));
+        Topology topology = new ShadowTopology(json, references, routing, topics, Clock.systemUTC(), metrics,
+                fingerprint, settings.quoteHistory(), settings.dedupRetention())
+                .build(settings.sourceTopics().toArray(String[]::new));
+        return new ShadowRuntime(settings, routing, topics, topology, metrics);
+    }
+}

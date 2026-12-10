@@ -1,6 +1,8 @@
 # Service 2 implementation roadmap
 
-**READY FOR IMPLEMENTATION WITH EXPLICIT CONDITIONAL DECISIONS.** Design approved for review in this document set, production activation requires the gates below. The freeze applies to MBDC at `b71d687e99ec9f610468795cbdced3d20a46358e`. Service 2 working source is an extracted snapshot. No Git revision is available.
+The [execution tracker](../11-roadmap/EXECUTION_TRACKER.md#batch-1-traceability) records the delivered Batch 1 path against the approved review revision. Future batches remain gated. The baseline Git revision is `5e2e3c9bf37c7ff0eeb48b82bdc8e24c5d74a965`.
+
+**READY FOR BATCH 1 SHADOW IMPLEMENTATION WITH EXPLICIT CONDITIONAL DECISIONS.** Production activation requires the gates below. The freeze applies to MBDC at `b71d687e99ec9f610468795cbdced3d20a46358e`.
 
 ## Execution checklist and baseline
 

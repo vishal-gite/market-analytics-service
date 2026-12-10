@@ -1,5 +1,18 @@
 # Testing and operational acceptance
 
+## Batch 1 verification
+
+Run `mvn -o -Dtest=ShadowFoundationTest test` for frozen-record fixtures, canonical identity, clock separation, temporal selection, paired option placement, bounded timelines, durable dispositions and logical correction ordering. The fixtures use synthetic prices and identities and are based on pinned `EventMetadata`, `NormalizedTick`, `OrderBookDepth`, `CandleBar` and `CandleCorrectionRecord` shapes.
+
+Run `mvn -o -Dtest=ShadowKafkaRuntimeTest -Ds2.shadow.kafka-test=true test` for an isolated actual KRaft broker. It exercises read-committed processing across aborted source transaction gaps, source group offsets and journal/quarantine commitments, two members, partition reassignment and restoration of quote and correction state into a fresh local directory. A second test injects a processing error after Kafka output forwarding and checks invisibility, offset preservation and a single journal record after retry. The test uses one broker with transaction and offsets replication factor 1. Windows temp-directory permission warnings did not prevent restoration. The reassignment test uses an 8-second session timeout. Hard process-kill, broker interruption, direct fencing injection and production recovery remain open.
+
+Run `mvn -o -Dtest=ShadowLoadTest -Ds2.shadow.load-test=true test` for a paced synthetic fan-out run. The optional `s2.shadow.load-count` and `s2.shadow.load-rate` properties control the count and submission rate. The benchmark counts read-committed journal and shard progress and records end-to-end visibility. It uses one hot input partition deliberately. Treat rates as measurements of the stated fixture only. [Results](PERFORMANCE_ARCHITECTURE.md#batch-1-resource-envelope-and-evidence)
+
+The baseline regression reported 127 discovered, 119 passed and 8 skipped. The eight legacy skips are two opt-in trigger-repository PostgreSQL tests, five opt-in outbox PostgreSQL tests and one live S1 candle test. [Runbook](../09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations)
+
+The combined Batch 1 release check passed with `mvn -o -Ds2.shadow.kafka-test=true -Ds2.shadow.load-test=true verify`. It discovered 135 tests, executed and passed 127, and skipped the eight pre-existing opt-ins. There were zero failures or test errors. Isolated broker fixtures keep their addresses out of the legacy Spring bootstrap property and restore the embedded-broker fixture property after startup.
+
+
 No new production or infrastructure tests were run in the architecture prompt. Existing tests were inspected as source evidence and earlier [reports](../archive/SERVICE-2-IMPLEMENTATION-STATUS.md) are reported, revision-limited evidence. Prompt 3 independent Python reference verification is reproducible and may seed fixtures. Test statuses are UNIT VERIFIED, INTEGRATION VERIFIED, RUNTIME VERIFIED, PERFORMANCE VERIFIED and NOT VERIFIED, recorded separately per build, environment and workload. Areal live claims require broker/deployment evidence.
 
 ## Release test catalogue

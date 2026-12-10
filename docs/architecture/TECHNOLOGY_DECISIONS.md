@@ -1,5 +1,9 @@
 # Technology decisions and ADRs
 
+## Batch 1 implementation record
+
+Java 21 and Spring Boot 3.3.2 remain the baseline. Kafka Streams and the test driver resolve to 3.7.1 through Boot dependency management. Frozen MBDC Compose declares Kafka 3.9.0. The isolated broker used by the tests is 3.7.1. The shadow implementation uses the Processor API, `exactly_once_v2`, persistent changelog-backed state, immutable routing epochs and separate stage transactions. Binding evidence comes from an immutable operator-attested manifest while historical contract-spec and complete bitemporal reference availability remain limited. Shared-broker activation, reference policy and resource sizing retain their [gates](../11-roadmap/EXECUTION_TRACKER.md).
+
 Decision rubric. The matrix columns explicitly cover correctness/recovery, throughput/tail/scale, memory/serialization, and operations including expertise, deployment, infrastructure cost, debugging, tests and maintenance, followed by compatibility and migration. Qualitative ratings describe fit and trade-offs; performance remains unmeasured. All dependencies require compatible versions resolved against the pinned build during implementation.
 
 | Technology / disposition | Correctness and recovery | Throughput, tail, scalability | Memory and serialization | Ops, expertise, deployment, costs, debugging, tests and maintenance | Compatibility and migration |

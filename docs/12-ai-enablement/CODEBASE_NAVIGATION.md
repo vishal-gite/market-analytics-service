@@ -1,5 +1,7 @@
 # Codebase navigation
 
+For Batch 1 start with [`ingestion.shadow`](../../src/main/java/com/marketanalytics/ingestion/shadow). Read `MbdcObservationDecoder.decode` with `ReferenceSnapshot.resolve`, then `ShadowTopology.build`, `RoutingPlan` and `ShardHistory`. The [LLD](../architecture/LOW_LEVEL_DESIGN.md#current-batch-1-shadow-implementation) maps the methods and stores. The [shadow tests](../../src/test/java/com/marketanalytics/ingestion/shadow) cover fixture decoding, task routing and selected real Kafka behavior. Keep legacy math and external publication on their current paths until the corresponding batch is authorized.
+
 | Area | Existing source anchors |
 | --- | --- |
 | Kafka input | [NormalizedTickConsumer](../../src/main/java/com/marketanalytics/ingestion/consumer/NormalizedTickConsumer.java) `processRecord`, [MarketEventEnvelopeDeserializer](../../src/main/java/com/marketanalytics/ingestion/deserializer/MarketEventEnvelopeDeserializer.java) `deserializeEnvelope` |

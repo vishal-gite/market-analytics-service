@@ -1,6 +1,6 @@
 # Market Analytics Service
 
-Service 2 is the Java service for deterministic quantitative analytics in an internal Indian futures and options research platform. It consumes market data from the frozen Market Broker Data Cluster (MBDC), evaluates eligible observations, and serves versioned analytics to Service 3. The current baseline includes working components and documented correctness gaps. The target design awaits independent architecture review before implementation.
+Service 2 is the Java service for deterministic quantitative analytics in an internal Indian futures and options research platform. It consumes market data from the frozen Market Broker Data Cluster (MBDC). The legacy path serves existing analytics. Batch 1 adds an opt-in Kafka Streams shadow path for canonical observations and distributed market state. [Current flow](docs/architecture/CURRENT_ARCHITECTURE.md) · [Shadow runbook](docs/09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations)
 
 ```mermaid
 flowchart LR
@@ -16,12 +16,12 @@ This diagram shows platform responsibilities. It does not imply deployment or ru
 | Area | Current baseline | Target design for review |
 | --- | --- | --- |
 | Numerical analytics | BSM, Black-76, Brent IV, five primary Greeks, realized-volatility estimators, descriptive surfaces, futures, chain and depth calculations | Validated boundary/status semantics, eight Greeks, safer price/clock eligibility, attribution and independent numerical acceptance |
-| Live | Spring Kafka consumers, active-master token resolution, in-memory market state, Redis cache, JDBC-backed V4 trigger work, transactional outbox | Canonical partition ownership, Kafka Streams changelogs, bounded context fan-out and consistent chain cuts |
+| Live | Legacy Spring Kafka, token-based resolution and durable work/outbox. Optional canonical Kafka Streams shadow with journal, changelogs and bounded context fan-out. | Cohort qualification, coherent cuts and authority gating |
 | Historical | Legacy token-scoped S1 candle client and volatility kernels | Independently bounded Java workers with revision-pinned reads, effective reference joins and versioned Parquet manifests |
 | Output | Existing `analytics.*` event families, PostgreSQL/TimescaleDB snapshots, Redis latest values and REST | Proposed v2 grouped observations and dataset-ready notifications with reproducible lineage |
 | Deployment | Java 21, Spring Boot 3.3.2, Maven, Docker Compose, Kafka, Redis, PostgreSQL/TimescaleDB and Flyway | Same core stack with separately bounded runtime roles, Kafka Streams and private S2 archival objects. Native engines, Flink, SIMD and S2 Iceberg have separate gates. |
 
-MBDC is pinned to [`b71d687e99ec9f610468795cbdced3d20a46358e`](https://github.com/vishal-gite/market-data-service/tree/b71d687e99ec9f610468795cbdced3d20a46358e). Its canonical key has a provider-qualified fallback. S2 currently loses some identity and clock provenance, and correction ordering and point-in-time replay remain open. Historical depth, public effective contract-spec history, and public effective weight reads are unavailable through the audited S1 interfaces. No full-scale throughput or production certification is claimed.
+MBDC is pinned to [`b71d687e99ec9f610468795cbdced3d20a46358e`](https://github.com/vishal-gite/market-data-service/tree/b71d687e99ec9f610468795cbdced3d20a46358e). The shadow decoder preserves its canonical key and qualification evidence, clock provenance and correction sequencing for supported inputs. The legacy path and historical replay retain documented limitations. Historical depth, public effective contract-spec history and public effective weight reads are unavailable through the audited interfaces.
 
 ## Build and test
 
@@ -33,4 +33,4 @@ For local service startup, supply PostgreSQL with TimescaleDB, Redis, Kafka and 
 
 Begin with the [documentation index](docs/README.md), [current architecture](docs/architecture/CURRENT_ARCHITECTURE.md), [quantitative specification](docs/quantitative-specification/MATHEMATICAL_SPECIFICATION.md), [proposed architecture](docs/architecture/HIGH_LEVEL_DESIGN.md) and [execution tracker](docs/11-roadmap/EXECUTION_TRACKER.md). Agents begin with [AGENTS.md](AGENTS.md).
 
-The source arrived as an extracted tree without Git metadata. The initial review commit establishes Service 2 provenance for this snapshot; the exact review revision is the checked-out Git object (`git rev-parse HEAD`) and is recorded in the publication report. No inferred predecessor revision is assigned.
+Batch 1 starts from review revision `5e2e3c9bf37c7ff0eeb48b82bdc8e24c5d74a965`. The [tracker](docs/11-roadmap/EXECUTION_TRACKER.md) records implementation and verification status.

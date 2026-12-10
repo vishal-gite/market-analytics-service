@@ -1,5 +1,41 @@
 # Service 2 low-level design
 
+## Current Batch 1 shadow implementation
+
+The [shadow package](../../src/main/java/com/marketanalytics/ingestion/shadow) contains these components. Later sections document the target.
+
+| Component | Methods, state and ownership |
+| --- | --- |
+| `ShadowConfiguration` and `ShadowRuntime` | Bind isolated settings, build the manifest fingerprint and check topic metadata and retention before startup. `start` installs telemetry and restore callbacks. `stop` closes the client. |
+| `MbdcObservationDecoder.decode` | Validates wire type, payload, source key and independent clocks. Resolves binding locally and returns a typed canonical observation or redacted disposition. |
+| `ReferenceSnapshot.resolve` | Requires a unique provider-qualified effective mapping with known-at evidence and checks expiry and venue session. The task only reads immutable reference data. |
+| `RoutingPlan` | Computes the option shard from underlying, expiry and floor strike bucket. `validateReferences` checks placement and replicated state bounds. |
+| `ShadowTopology.build` | Creates four Processor API subtopologies. Stage-local epoch stores pin the fingerprint. Journal and routed records carry it across stages. |
+| `Router.apply` and `ContextOwner.process` | Deduplicate event IDs, route options and distribute spot/futures observations to the pre-indexed shard set. Each context record carries its context-topic coordinate. |
+| `ShardOwner.apply` and `ShardQuoteStore` | Own per-observation quote rows, a bounded count per shard instrument, and per-frame, per-bucket candle revisions. The ordered row key supports oldest-row eviction without reserializing the timeline. Rows retain routed context coordinates. A decision and input position accompany each committed update. |
+| `ShardHistory.select` and `align` | Apply a market cut, known-at cut, freshness and skew policies. Return the selected observation and explicit failure reasons. |
+
+```mermaid
+sequenceDiagram
+  participant Source as MBDC topic
+  participant Ingress as Ingress task
+  participant Journal as Canonical journal
+  participant Router as Router task
+  participant Shards as Shard topic
+  participant Owner as Shard owner
+  Source->>Ingress: Raw record and source coordinate
+  alt Validation and identity binding succeed
+    Ingress->>Journal: Canonical v1 and ingress progress
+    Journal->>Router: Read committed
+    Router->>Shards: Option route or context-owner fan-out
+    Shards->>Owner: Versioned routed observation
+    Owner->>Owner: Commit state and progress
+  else Malformed or unresolved
+    Ingress-->>Source: Commit source offset with disposition and progress
+  end
+```
+
+
 **TARGET — proposed design and migration.** Class tables identify existing source separately.
 
 Package names are under `com.marketanalytics`. Existing classes retain their names unless a replacement is identified. Interfaces below are contracts for implementation, with Java types illustrative where field semantics are defined in [event contracts](DATA_AND_EVENT_CONTRACTS.md). Reuse Prompt 3 [gap analysis](../quantitative-specification/IMPLEMENTATION_GAP_ANALYSIS.md) for full method evidence.

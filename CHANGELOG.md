@@ -1,5 +1,11 @@
 # Changelog
 
+## Batch 1 shadow market-state foundation
+
+- Added schema-checked canonical observations, effective-dated identity and session admission, typed clocks and payloads, and durable redacted dispositions.
+- Added Kafka Streams journal, router, underlying context and shard ownership with epoch guards, versioned corrections, bounded timelines, task progress and restore telemetry.
+- Added frozen-wire fixtures, topology tests, isolated real Kafka recovery tests and the opt-in shadow runbook.
+
 ## Initial independent-review baseline
 
 - Consolidated project context, the frozen MBDC integration audit, the corrected quantitative specification and the proposed architecture.

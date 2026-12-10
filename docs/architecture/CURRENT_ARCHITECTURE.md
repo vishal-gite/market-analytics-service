@@ -1,6 +1,31 @@
 # Current Service 2 architecture
 
-The diagram describes the extracted source, not verified deployment behavior. The [proposed architecture](HIGH_LEVEL_DESIGN.md) and [LLD](LOW_LEVEL_DESIGN.md) describe later changes.
+## Current opt-in Batch 1 shadow path
+
+The legacy path remains the default. The explicitly enabled shadow pipeline uses its own Kafka group, topics and changelogs.
+
+```mermaid
+flowchart LR
+  M["Frozen MBDC Kafka"] --> I["Ingress and effective-dated identity"]
+  R["Pinned reference manifest"] --> I
+  I --> J["Canonical journal"]
+  I --> D["Durable disposition"]
+  J --> X["Router and deduplication"]
+  X --> C["Underlying context owner"]
+  X --> S["Shard input by explicit partition"]
+  C --> S
+  S --> O["Shard owner and changelog-backed state"]
+  I --> P["Stage progress"]
+  X --> P
+  C --> P
+  O --> P
+```
+
+Each processing stage has a Kafka transaction boundary. Options and their replicated context reach the same shard owner. The shadow path writes internal observations and progress records. Legacy producers continue to own the external analytics contract. Later calculations, chain cuts and the public v2 contract remain target design. [Current contracts](DATA_AND_EVENT_CONTRACTS.md#batch-1-shadow-wire-contract) · [Runbook](../09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations)
+
+## Current legacy path
+
+The legacy diagram summarizes its implemented source path. The [target architecture](HIGH_LEVEL_DESIGN.md) and [LLD](LOW_LEVEL_DESIGN.md) describe later changes.
 
 ```mermaid
 flowchart LR
@@ -18,4 +43,4 @@ flowchart LR
 
 Normalized, candle and correction events are parsed with per-topic listeners. Identity is mainly token-oriented. Timestamp alignment and quality checks gate valuation, with known fallback and correction gaps. Durable work rows support restart, while the scheduler and quote state still have process-local behavior. Kafka publication is at least once. The historical candle client uses the unpinned token API and does not establish a historical analytical job/revision pipeline.
 
-The **TARGET** Kafka Streams and sharding diagrams are in [HLD](HIGH_LEVEL_DESIGN.md) and [LLD](LOW_LEVEL_DESIGN.md). Redis is currently used by market-state and latest-value adapters. It is a planned rebuildable projection in the target. The proposed v2 contract is separate from currently emitted `analytics.*` shapes. [Source navigation](../12-ai-enablement/CODEBASE_NAVIGATION.md) · [Current source inventory](../onboarding/04_SERVICE_2_INITIAL_UNDERSTANDING.md)
+Redis remains in the legacy market-state and serving path. The internal shadow topics described above are distinct from the currently emitted `analytics.*` shapes and the future public v2 contract. [Source navigation](../12-ai-enablement/CODEBASE_NAVIGATION.md) · [Legacy source inventory](../onboarding/04_SERVICE_2_INITIAL_UNDERSTANDING.md)

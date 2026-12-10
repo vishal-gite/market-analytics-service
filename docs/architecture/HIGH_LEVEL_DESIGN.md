@@ -1,5 +1,7 @@
 # Service 2 high-level design
 
+Batch 1 was authorized from revision `5e2e3c9bf37c7ff0eeb48b82bdc8e24c5d74a965`. The ingress, router, context and shard-owner implementation appears in the [current architecture](CURRENT_ARCHITECTURE.md#current-opt-in-batch-1-shadow-path). Target diagrams below still include later chain coordination, numerical modules, historical workers and public outputs.
+
 **TARGET — proposed architecture.** The [current architecture](CURRENT_ARCHITECTURE.md) documents implemented paths.
 
 **READY FOR IMPLEMENTATION WITH EXPLICIT CONDITIONAL DECISIONS.**
@@ -8,7 +10,7 @@ This is the architecture baseline for review. [LLD](LOW_LEVEL_DESIGN.md) · [Dec
 
 ## Evidence and scope
 
-MBDC local HEAD was verified clean at `b71d687e99ec9f610468795cbdced3d20a46358e`. Service 2 is the Java 21 / Spring Boot 3.3.2 extracted source tree. Git revision/status are unavailable, so file checksums are the integrity baseline. No local S2 AGENTS.md was found. Reviewed prior [onboarding](../onboarding), [integration audit](../integration-audit), [quantitative specification](../quantitative-specification), source deployment and test inventory. The original 29-page PDF remains a requirements reference reconciled in Prompt 3. The [previous platform audit](../archive/PLATFORM-DEEP-ARCHITECTURE-AUDIT.md) describes an older token-only key assumption; frozen MBDC uses canonical keys with qualified fallback. Earlier [live acceptance](../archive/S2-LIVE-ACCEPTANCE-REPORT.md) was partial and predates the pinned baseline. Existing [Compose](../../docker-compose.yml) runs one S2 service on the shared MBDC network. No production capacity, current deployed baseline or HA has been established.
+MBDC local HEAD was verified clean at `b71d687e99ec9f610468795cbdced3d20a46358e`. Service 2 uses Java 21 and Spring Boot 3.3.2. The [onboarding](../onboarding), [integration audit](../integration-audit) and [quantitative specification](../quantitative-specification) document the source evidence. Frozen MBDC uses canonical keys with a qualified fallback. Earlier [live acceptance](../archive/S2-LIVE-ACCEPTANCE-REPORT.md) predates the pinned baseline. Existing [Compose](../../docker-compose.yml) runs one S2 service on the MBDC network. Shared-broker activation, production capacity and HA require separate evidence.
 
 The architecture owns deterministic analytics, not acquisition, broker authentication, ML features or target windows, forecasts, strategy selection, risk or execution. S3/S4 own the configurable 5m and 15m forecasting priorities and other horizons. Calculation bars and scheduling are independent. Owner review remains for external analytical eligibility, release workload/SLO, downstream rollout and archive retention. Confirm the December 7, 2026 contract-dependent session cutover by eligible cohort. Frozen S1's segment schedule does not establish complete post-cutoff coverage.
 

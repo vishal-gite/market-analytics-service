@@ -1,5 +1,24 @@
 # Data and event contracts
 
+## Batch 1 shadow wire contract
+
+The approved upstream inputs are pinned to MBDC `b71d687e99ec9f610468795cbdced3d20a46358e`. The implemented decoder admits `marketdata.ticks.normalized`, `marketdata.candles.1m`, `.5m`, `.15m` and `marketdata.candles.corrected`; all use envelope schema 1. Frozen source config declares 16, 8, 8, 8 and 4 partitions respectively. Deployment describes actual topics on startup. System, upstream DLQ, and dataset manifest/revision streams have separate responsibilities and are outside this observation topology. [Frozen contract audit](../integration-audit/02_KAFKA_CONTRACT_AND_COMPATIBILITY.md)
+
+A UUID key corroborates the supplied canonical ID. Only the verified `kite:<token>` fallback supplies provider context from the key. Token, source key, event ID, schema, producer instance, trace ID and Kafka coordinates are retained. The validated binding includes its provider, underlying, spec version and derivative descriptors. Exchange, last-traded, upstream ingress, publication, Kafka and S2 clocks use distinct fields. Unsupported provider time stays null. Local known-at establishes S2 availability only. The strict shadow profile admits genuine exchange-clock quotes and closed non-synthetic eligible bars. A fallback quote can be journaled with its quality reason without entering state.
+
+| Topic under `<namespace>.v1.<epoch>.` | Producers, consumers and key | v1 content |
+| --- | --- | --- |
+| `journal` | Ingress → router, canonical UUID | Plan fingerprint and typed canonical observation. Quote, candle and correction bodies retain their corresponding source fields. |
+| `disposition` | Ingress → restricted operational review, source topic/partition/offset | Reason, nullable source ID/schema, digest, reference generation and replay-after-repair indicator. Raw payloads stay in the restricted upstream source. |
+| `context` | Router → context owner, underlying UUID | Versioned canonical envelope for eligible spot/futures observations. |
+| `shard-input` | Router/context owner → shard owner, `partition\|epoch\|underlying/expiry/bucket` | Observation, routing fingerprint, stage coordinate and context coordinate where applicable. |
+| `progress` | All stages → operational/coordination consumers, stage/topic/partition/route | Processed Kafka position, source lineage, epoch and durable outcome. No assertion of exchange event-time coverage. |
+
+Data topics are pre-created, have the same count specified by the plan, and require finite delete retention. Changelogs belong to the stable group `<namespace>-v1-<epoch>`. Every stage commits Kafka offsets with that stage's outputs/state under EOS v2. External persistence and Service 3 v2 are outside these transactions. Duplicates remain in the canonical journal with a router decision. Rejection or unresolved inputs receive a disposition. A correction sequence is local to the canonical contract, qualified provider token, frame and bucket. An original has sequence zero. Missing idle-partition evidence remains unknown for any future coordinated cut.
+
+Store names are `ingress-epoch-contract-v1`, `router-epoch-contract-v1`, `context-epoch-contract-v1`, `shard-epoch-contract-v1`, `source-identities-v1`, `context-latest-v1`, `quote-timelines-v1`, `quote-counts-v1`, `candle-versions-v1` and `route-progress-v1`. The shard prefix is the next position of its own input partition. A route or source offset does not prove complete exchange event-time coverage.
+
+
 Baseline S1 topics and payloads are frozen. The [wire audit](../integration-audit/02_KAFKA_CONTRACT_AND_COMPATIBILITY.md) is authoritative for field-level source behavior and example fixtures.
 
 ## Ingress and S2 Kafka topology
