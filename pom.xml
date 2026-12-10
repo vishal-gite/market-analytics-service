@@ -12,7 +12,7 @@
 	<artifactId>market-analytics-service</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
 	<name>market-analytics-service</name>
-	<description>Options Market Analytics and Pricing Engine for Service 2</description>
+	<description>Quantitative Financial Analytics Engine (QFAE) for Service 2</description>
 	<url/>
 	<licenses>
 		<license/>

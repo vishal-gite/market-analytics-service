@@ -1,5 +1,7 @@
 # Service 2 high-level design
 
+This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
+
 The shared Batch 2 numerical core is implemented and available to both established legacy adapters and the independent aligned-history handoff. Runtime topology scheduling and authoritative v2 publication remain target design. [Current numerical boundary](LOW_LEVEL_DESIGN.md#current-batch-2-numerical-boundary)
 
 Batch 1 was authorized from revision `5e2e3c9bf37c7ff0eeb48b82bdc8e24c5d74a965`. The ingress, router, context and shard-owner implementation appears in the [current architecture](CURRENT_ARCHITECTURE.md#current-opt-in-batch-1-shadow-path). Target diagrams below still include later chain coordination, numerical modules, historical workers and public outputs.
@@ -24,7 +26,7 @@ flowchart LR
   S3["S3 feature engineering"]
   S4["S4 prediction"]
   O["Operators / research reads"]
-  subgraph S2["One Java artifact, selectable runtime roles"]
+  subgraph S2["QFAE Java artifact, selectable runtime roles"]
     A["Live: ingress, context routing and partition processors"]
     C["Live: chain coordination and bounded expensive jobs"]
     B["Historical: coordinator and leased workers"]

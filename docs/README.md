@@ -1,5 +1,7 @@
 # Documentation index
 
+This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
+
 Batch 2's entry points are the [mathematical conventions](quantitative-specification/MATHEMATICAL_SPECIFICATION.md#batch-2-executable-conventions), [verification](quantitative-specification/NUMERICAL_VALIDATION_STANDARD.md#batch-2-reproduction), and [implementation status](11-roadmap/EXECUTION_TRACKER.md#batch-2-numerical-implementation).
 
 Batch 1 adds an [opt-in implemented shadow pipeline](architecture/CURRENT_ARCHITECTURE.md#current-opt-in-batch-1-shadow-path). Its [contracts](architecture/DATA_AND_EVENT_CONTRACTS.md#batch-1-shadow-wire-contract), [runbook](09-operations/CONFIGURATION_REFERENCE.md#batch-1-shadow-operations) and [verification](architecture/TESTING_STRATEGY.md#batch-1-verification) are the entry points for review.

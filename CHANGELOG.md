@@ -1,5 +1,9 @@
 # Changelog
 
+## Prompt 7.2 product identity
+
+- Adopt Quantitative Financial Analytics Engine (QFAE) as the official Service 2 identity and retain existing technical identifiers.
+
 ## Prompt 6 and 7 adversarial review
 
 - Preserve narrow near-ATM premiums and distinguish local Vega from nonlinear inverse price uncertainty.

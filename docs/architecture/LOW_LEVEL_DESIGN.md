@@ -1,5 +1,7 @@
 # Service 2 low-level design
 
+This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
+
 ## Batch 3 point-in-time calculations
 
 ```mermaid

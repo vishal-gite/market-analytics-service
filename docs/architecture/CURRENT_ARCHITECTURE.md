@@ -1,5 +1,7 @@
 # Current Service 2 architecture
 
+This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
+
 The reviewed point-in-time path retains the caller's selection cut through valuation, surface nodes and IV history. Same-date futures need exact maturity evidence to enter Black-76. Legacy lookback returns require contiguous minute bars. The shadow topic contract retains its existing formats and scope.
 
 Batch 3 provides reusable completed-bar estimators, implied-volatility history comparisons, and descriptive surface construction. The new point-in-time interfaces accept caller-owned histories and explicit coverage and knowledge evidence. Existing live serving remains the authority. [Calculation boundary](LOW_LEVEL_DESIGN.md#batch-3-point-in-time-calculations)
@@ -37,7 +39,7 @@ The legacy diagram summarizes its implemented source path. The [target architect
 
 ```mermaid
 flowchart LR
-  K["S1 Kafka"] --> I["S2 Spring Kafka listeners"]
+  K["S1 Kafka"] --> I["QFAE Spring Kafka listeners"]
   A["S1 active master and calendars"] --> R["Instrument registry"]
   I --> M["In-process market state"]
   R --> M
@@ -46,7 +48,7 @@ flowchart LR
   N --> P["JDBC snapshot and outbox"]
   P --> O["analytics.* events"]
   P --> L["Redis latest projection"]
-  E["S2 REST"] --> N
+  E["QFAE REST"] --> N
 ```
 
 Normalized, candle and correction events are parsed with per-topic listeners. Identity is mainly token-oriented. Timestamp alignment and quality checks gate valuation, with known fallback and correction gaps. Durable work rows support restart, while the scheduler and quote state still have process-local behavior. Kafka publication is at least once. The historical candle client uses the unpinned token API and does not establish a historical analytical job/revision pipeline.

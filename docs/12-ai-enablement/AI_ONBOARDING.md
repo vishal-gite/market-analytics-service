@@ -1,5 +1,7 @@
 # AI onboarding
 
+This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
+
 Read the [adversarial review dispositions](../11-roadmap/EXECUTION_TRACKER.md#adversarial-review-of-prompts-6-and-7) for current numerical, volatility and restart acceptance evidence.
 
 Read the [Prompt 7 ledger](../11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3) before integrating a volatility or surface caller. Research inputs require explicit calendar and knowledge evidence.

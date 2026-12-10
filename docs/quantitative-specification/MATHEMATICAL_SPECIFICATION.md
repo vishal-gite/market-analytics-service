@@ -1,5 +1,7 @@
 # Mathematical specification
 
+This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
+
 ## Batch 3 executable conventions
 
 For narrow width `w = sigma × sqrt(T)`, the European kernel evaluates the central CDF interval through the normal density integral. With `z = -abs(log(F/K))/w`, the interval is `w × phi(z) × (1 + (z²−1)w²/24)` for `w < 10^-4` and `abs(z) <= 8`. This keeps the extrinsic value representable when the two CDF evaluations would lose their difference. The ordinary tail formulas continue outside that domain.

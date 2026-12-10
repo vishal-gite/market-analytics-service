@@ -1,5 +1,13 @@
 # Execution tracker
 
+## Prompt 7.2 product rename
+
+The owner approved renaming Market Analytics Service to Quantitative Financial Analytics Engine (QFAE), Service 2. The rename covers root documentation, architecture diagrams, the mathematical specification introduction, AI onboarding, the operations compatibility inventory and the Maven description. Find the exact publication revision in the [tracker history](https://github.com/vishal-gite/market-analytics-service/commits/main/?path=docs%2F11-roadmap%2FEXECUTION_TRACKER.md).
+
+[Technical identifiers](../09-operations/CONFIGURATION_REFERENCE.md#service-identity-and-compatibility) retain their values to preserve compatibility. **Batch 4 remains NOT STARTED.** Automatic reference refresh, coordinated source progress, coherent chain scheduling, shard-to-calculation integration, revision-pinned historical processing, durable topic and changelog attestation, shared-broker interruption, hard-process termination and fencing, sustained throughput and tail-latency acceptance, and authority cutover remain open. The rename provides no closure evidence for IR-08 through IR-14.
+
+Baseline and rename builds both passed offline Maven verification with 165 discovered, 151 passed, 14 opt-in skips, and zero failures or errors. Both numerical oracle outputs were byte-identical. Diagram checks confirmed that only quoted labels changed.
+
 ## Adversarial review of Prompts 6 and 7
 
 Review baseline `0960225b4588bcd8c41767559b281bdb48446b7b`. Local and remote `main` matched. Baseline offline Maven discovered 156 tests and passed 142, with 14 opt-in skips. The two Decimal oracles executed against the verified mathematical reconstruction. The proprietary source PDF was unavailable in the workspace.

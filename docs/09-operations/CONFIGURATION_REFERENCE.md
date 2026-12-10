@@ -1,5 +1,9 @@
 # Existing configuration and verification
 
+## Service identity and compatibility
+
+Quantitative Financial Analytics Engine (QFAE) is Service 2. The repository, Maven coordinates and project name, JAR and image names, Java packages, Spring application name and Compose identifiers retain their existing values. Kafka groups, Streams application IDs, transactional and topic IDs, keys, event and schema IDs, stores, changelogs, epochs and state directories keep their identities to preserve positions and recovery. Database objects, Flyway versions, Redis keys, REST paths and health responses, model-version and publisher tags, configuration keys, environment variables, metrics, tracing, discovery and authentication contracts retain their values. The Maven description is display metadata.
+
 Prompt 7 requires a fresh opt-in shadow epoch due to the journal partition-key change. On resumed epochs, startup rejects committed positions outside retained starts/ends, nonempty input partitions without positions, and missing expected changelog topics. Automatic reset remains disabled for resume. Topic recreation with indistinguishable positions and compacted-history completeness require separate durable deployment evidence. See the [review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3).
 
 An empty offset group with prior epoch output now reports `RETAINED_INPUT_GAP` in either bootstrap mode. Check the offset and topic history before authorizing a fresh replay epoch.

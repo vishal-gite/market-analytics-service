@@ -1,5 +1,7 @@
 # Service 2 engineering instructions
 
+This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2. Retain existing technical identifiers for compatibility.
+
 Read [README](README.md), then the sequence in [AI onboarding](docs/12-ai-enablement/AI_ONBOARDING.md). Use the [execution tracker](docs/11-roadmap/EXECUTION_TRACKER.md) to identify the authorized batch. A readiness verdict or proposed ADR does not authorize implementation.
 
 - Service 2 owns deterministic analytics. MBDC is read-only at the pinned commit. Service 3 owns feature construction, labels and training datasets. Service 4 owns forecasting. Preserve established external interfaces until the relevant migration is approved.

@@ -1,4 +1,6 @@
-# Market Analytics Service
+# Quantitative Financial Analytics Engine (QFAE)
+
+Quantitative Financial Analytics Engine (QFAE), formerly Market Analytics Service, is Service 2. QFAE produces deterministic pricing, Greeks, volatility, futures, option-chain and liquidity analytics. Service 3 owns point-in-time features and training datasets. Service 4 owns forecasting and model training. Strategy execution and order placement belong downstream. See the [compatibility inventory](docs/09-operations/CONFIGURATION_REFERENCE.md#service-identity-and-compatibility).
 
 The adversarial review tightened IV conditioning, futures maturity, calculation cuts, corrected-bar lineage and shadow recovery. Verification and release gates are recorded in the [execution tracker](docs/11-roadmap/EXECUTION_TRACKER.md#adversarial-review-of-prompts-6-and-7).
 
@@ -10,7 +12,7 @@ Service 2 is the Java service for deterministic quantitative analytics in an int
 
 ```mermaid
 flowchart LR
-  A["S1 MBDC — acquire, normalize and archive"] --> B["S2 — valuation, volatility and market analytics"]
+  A["S1 MBDC — acquire, normalize and archive"] --> B["S2 — QFAE deterministic financial analytics"]
   A --> C["S3 — point-in-time features and labels"]
   B --> C
   C --> D["S4 — probabilistic forecasting"]
