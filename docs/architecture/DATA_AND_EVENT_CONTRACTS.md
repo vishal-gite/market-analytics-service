@@ -1,5 +1,11 @@
 # Data and event contracts
 
+## Contract-level shadow observations and revision reads
+
+The private `v2-contract` topic carries schema 2 `CONTRACT_ANALYTICS` JSON keyed by canonical option UUID. Each available leg of a published chain revision is emitted from the same Kafka Streams task transaction as that revision. It carries the existing leg's strike, side, expiry, venue, contract specification, input, premiums, Greeks and book, plus spot and carry provenance. No valuation is repeated. Its event ID is scoped to the output topic and its revision derives from the chain revision and contract UUID. The chain lineage fields refer to chain events, including supersession. Absent legs have no contract record and are accounted for by the chain's coverage. Eligibility inherits the conservative chain gate. Use read-committed consumers and deduplicate by event ID. These records have shadow authority.
+
+SQL V9 exposes revision heads and two read views over immutable observations. Filter by scope and policy ID. `shadow_chain_latest_revision` returns the newest market and knowledge cut, including unavailable results and all tied heads. `peer_count` exposes equal-cut ambiguity. `shadow_chain_latest_eligible` returns a row only when the current head is both unique and eligible. A later unavailable or ambiguous cut withholds the row rather than falling back. Explicit supersession removes the parent from the read heads without deleting it from history. The existing latest-payload table remains available for compatibility.
+
 ## Retained source prefix contract
 
 The causal attestor samples last stable offsets using read-committed broker queries. It waits for the application group to cover the visible source prefix, then samples and waits for the journal, context and shard inputs in that order. Offset gaps from aborted transactions or control records require no synthetic data record. A bounded visible-tail scan produces the required shard data position, independent of trailing control offsets. The attestation checks pinned IDs, partition membership and retained starts across all stages.

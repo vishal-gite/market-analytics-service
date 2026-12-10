@@ -1,5 +1,34 @@
 # Performance architecture
 
+## Prompt 10 qualification evidence
+
+The matched fixture used Java 21.0.9 on Windows (Core i7-1355U), one isolated in-process KRaft broker, two Streams threads, and one source partition carrying 2,000 synthetic spot records. Each source record fans out to two shards. Completed input equivalents are committed shard dispositions divided by two for this specific fixture. Both runs verify individual source offsets and disposition counts. A disposition includes a record explicitly outside bounded quote history. This fixture excludes chain computation, contract output and SQL projection. The pinned MBDC selection code defaults to NIFTY and BANKNIFTY, ten baseline strike wings and a 150 selected-subscription budget. Those defaults do not attest a deployed subscription universe or provider throughput.
+
+| Metric | Rename baseline | Fan-out encoding reuse |
+| --- | ---: | ---: |
+| Offered ticks/s | 1,000.0 | 999.0 |
+| Committed shard dispositions/s | 663.2 | 783.0 |
+| Completed input equivalents/s | 331.6 | 391.5 |
+| Submit-to-visible p50 / p95 (ms) | 3,347.01 / 4,324.09 | 2,614.26 / 3,213.75 |
+| Submit-to-visible p99 / p99.9 / max (ms) | 4,397.55 / 4,430.02 / 4,435.17 | 3,266.53 / 3,287.25 / 3,290.53 |
+| Outstanding dispositions at the last submission | 3,751 | 3,280 |
+| Drain time (ms) | 4,031.18 | 3,106.60 |
+| Process CPU (ms) | 37,750 | 29,765 |
+| Process allocated bytes | 702,623,504 | 677,477,904 |
+| Aggregate JVM GC time (ms) | 144 | 103 |
+
+JFR `profile` recordings cover the combined isolated test runs. Of 218 baseline Streams-thread execution samples, 55 had the send frame, 49 the encoder, 25 the decoder and 23 the route frame. Of 133 optimized samples, 29 had the send frame, 36 the encoder, 20 the decoder and eight the route frame. Inclusive counts overlap. The main identifiable removable cost was encoding the same `Routed` payload once per shard. The task now encodes once and retains the original route keys, context version, processor coordinate and Kafka sends. The new `qfae.shadow.route.encode` timer reports counts and time by stage. The assertion verifies one context serialization for each unique fixture input.
+
+JFR also sampled producer and transaction-client work. These samples do not isolate broker commit duration, RocksDB write amplification, disk, network or a dominant end-to-end cost. Retain Java 21 and Kafka Streams for this increment. Native arithmetic and alternate stream engines have no matched workload evidence here. The unchanged numerical oracles cover financial behavior; this burst does not qualify the analytical worker, SQL projection, or the sustainable 1,000-record/s target.
+
+The 5,000/s offered-rate attempt submitted 6,000 records at 4,270.7/s, with 449.1 shard dispositions/s (224.6 input equivalents/s), 25,208.03 ms p99 and zero unexpected dispositions. All 12,000 dispositions were outstanding at the last submission. Drain took 25,317.70 ms. It verified 6,000 route encodes. The load generator itself reached less than 5,000/s and the service accumulated backlog, so L2 failed qualification. Higher tiers and multi-instance scaling were not tested.
+
+The PostgreSQL 16 disposable loopback fixture measured 1,200 single-row projection transactions on one JDBC connection after 64 warm-up writes. It confirmed 118.6 commits/s with p50/p95/p99/p99.9/max of 6.959/16.667/21.655/27.817/29.752 ms. WAL insert position advanced 1,848,472 bytes during the measurement. It verifies immutable row count and latest projection and excludes Kafka consumption, connection-pool concurrency and backpressure. Enable `qfae.chain.projection-benchmark-count=1200` when running `ShadowChainProjectionPostgresTest` against the approved disposable loopback test database.
+
+The longer L1 trial submitted 12,000 records at 999.0/s. It completed 382.3 shard dispositions/s (191.2 input equivalents/s) with 50,368.44 ms p99 and no unexpected dispositions. At the last submission 22,360 dispositions were outstanding. The 50,770.75 ms drain confirms that the matched short-burst improvement falls short of the sustained target. No sustainable end-to-end capacity has been qualified.
+
+Reproduce the matched fixture with `mvn -o -Dqfae.shadow.kafka-test=true -Dqfae.shadow.load-test=true "-DargLine=-XX:StartFlightRecording=filename=qfae-profile.jfr,settings=profile,dumponexit=true" verify`. Use `jfr print --json --stack-depth 45 --events jdk.ExecutionSample,jdk.ObjectAllocationSample qfae-profile.jfr` and filter Streams-thread samples. Optional load parameters are `qfae.shadow.load-rate` and `qfae.shadow.load-count`. Keep JFR files outside publication.
+
 ## Prompt 9 controlled comparison
 
 The isolated KRaft fixture used Java 21.0.9 on Windows with 2,000 synthetic ticks, one source partition and fan-out to two shards. It verifies committed counts and measures visibility from submit to the last shard disposition. It does not exercise analytical workers or SQL projections under load.

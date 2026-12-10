@@ -1,5 +1,7 @@
 # Service 2 low-level design
 
+The shadow cut worker emits a `ContractCutObservation` for each available leg after accepting a chain revision. The contract sink, chain sink and revision-head update run on the same Streams task. Partition keys and epoch-pinned topic IDs are explicit. Context fan-out serializes one immutable routed payload per input and forwards it with each shard's route key. The SQL projector remains a separate, bounded read-committed consumer. [Contract](DATA_AND_EVENT_CONTRACTS.md#contract-level-shadow-observations-and-revision-reads)
+
 ## Prompt 9 control planes
 
 CausalCutControl runs BrokerCutAttestor off the Streams hot path. It checks source, journal, context and shard fences in sequence before dispatching a certified request. CutCapture verifies shard progress and takes bounded newest-first snapshots. Request registration and terminal lifecycle are Kafka-transactional in their respective tasks. Capture replay moves only diagnostic prefixes forward when input content agrees. Conflicts retain explicit dispositions.

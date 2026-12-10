@@ -1,5 +1,22 @@
 # Execution tracker
 
+## Prompt 10 distributed execution
+
+Starting revision `9bd981bc909c0d1195f3fd3e2353437b0e432d5c`. Batch 4 remains **PARTIALLY IMPLEMENTED**. Isolated Kafka verified contract-local records derived from the committed chain cut, and disposable PostgreSQL verified V9 read views. No production authority change.
+
+The baseline build discovered 176 tests, passed 164 and skipped 12. The optimized combined Kafka and PostgreSQL build passed 165 of 176, with 11 skips. Both had zero failures and errors. All three Decimal oracle outputs matched the prior results byte-for-byte. The matched burst reached 391.5 completed input equivalents/s, up from 331.6/s, and p99 declined from 4.40 to 3.27 seconds. Backlog persisted and the offered L2 run failed qualification. [Methods and measurements](../architecture/PERFORMANCE_ARCHITECTURE.md#prompt-10-qualification-evidence)
+
+| Requirement | Disposition |
+| --- | --- |
+| A1 reference and session invalidation | OPEN. Shadow reference generation and schedules remain manifest-owned. Effective availability of upstream revisions needs an explicit ingestion path. |
+| A2 correction handling | PARTIALLY IMPLEMENTED. The supported candle-correction path retains existing coverage. Other invalidation paths remain open and depend on verified revision evidence. |
+| A3 contract output | INTEGRATION VERIFIED. Private schema 2 `v2-contract` emits independently consumable legs without another valuation. |
+| A4 automatic IV history | OPEN. The existing comparison kernel remains caller-owned. |
+| A5 cross-expiry coherence | OPEN. The existing surface kernel does not establish distributed cross-expiry cuts. |
+| A6 latest and eligible revisions | INTEGRATION VERIFIED for V9 reads. Newer unavailable and ambiguous heads withhold the eligible result. General invalidation emission and policy precedence remain open. |
+| A7 source and context proof | Existing retained-prefix Kafka guarantee verified again for the synthetic cohort. Shared recovery and wider coverage remain open. |
+| A8 calendar predecessor supply | OPEN. Intraday correction windows still use explicit session evidence. Daily scheduling needs verified predecessor and calendar coverage. |
+
 ## QFAE technical identity migration
 
 Prompt 9.1 starts from `b181864bb00b11c7a9dd80f20a0fdd944bc67ac3`. It migrates the Java source and test packages, application entry point, Maven and Spring identities, deployment, service-owned configuration and observability, Kafka groups and shadow namespaces, and Redis key prefixes. Domain payload schemas, MBDC topic names, mathematical kernels and V1–V8 migration files retain their contracts. Batch 4 implementation and acceptance status are unchanged by this work.

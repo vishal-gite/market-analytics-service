@@ -147,14 +147,17 @@ class ShadowLoadTest {
                         percentile(latency, .99), percentile(latency, .999), percentile(latency, 1), cpu);
                 var decode = metrics.get("qfae.shadow.decode").timer();
                 var cold = metrics.get("qfae.shadow.context.cold.lookup").timer();
+                var routed = metrics.get("qfae.shadow.route.encode").tag("stage", "context").timer();
+                assertThat(routed.count()).isEqualTo(count);
                 long allocatedEnd = totalAllocation();
                 System.out.printf(java.util.Locale.ROOT,
                         "SHADOW_PROFILE decoded=%d mean_decode_us=%.2f context_cold_reads=%d "
                                 + "context_cold_ms=%.2f shard_dispositions_at_last_submit=%d "
-                                + "drain_ms=%.2f process_allocated_bytes=%d gc_ms=%d%n",
+                                + "drain_ms=%.2f process_allocated_bytes=%d gc_ms=%d context_route_encodes=%d%n",
                         decode.count(), decode.mean(TimeUnit.MICROSECONDS), cold.count(), cold.totalTime(TimeUnit.MILLISECONDS),
                         completedAtLastSubmission, Math.max(0, lastOutput - sentAt[count - 1]) / 1e6,
-                        allocatedStart < 0 || allocatedEnd < 0 ? -1 : allocatedEnd - allocatedStart, gcMillis() - gcStart);
+                        allocatedStart < 0 || allocatedEnd < 0 ? -1 : allocatedEnd - allocatedStart, gcMillis() - gcStart,
+                        routed.count());
                 runtime.stop();
                 var source = new TopicPartition(TICKS, 0);
                 String group = namespace + "-v1-" + plan.epoch();

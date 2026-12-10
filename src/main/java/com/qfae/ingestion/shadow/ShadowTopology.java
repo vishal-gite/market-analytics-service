@@ -46,14 +46,14 @@ final class ShadowTopology {
     }
     record Coordinate(String topic, int partition, long offset) {}
     record CutTopics(String requests, String work, String lifecycle, String admissions, String certified,
-                     String volatilityWork, String volatility, String observations) {
+                     String volatilityWork, String volatility, String contracts, String observations) {
         static CutTopics from(String namespace, String epoch) {
             String prefix = namespace + ".v1." + epoch + ".";
             return new CutTopics(prefix + "cut-requests", prefix + "cut-work", prefix + "cut-lifecycle",
                     prefix + "cut-admit", prefix + "cut-certified", prefix + "volatility-work",
-                    prefix + "v2-realized", prefix + "v2-chain");
+                    prefix + "v2-realized", prefix + "v2-contract", prefix + "v2-chain");
         }
-        List<String> all() { return List.of(requests, work, lifecycle, admissions, certified, volatilityWork, volatility, observations); }
+        List<String> all() { return List.of(requests, work, lifecycle, admissions, certified, volatilityWork, volatility, contracts, observations); }
     }
     record CutLifecycle(String requestId, String stage, String disposition, String reason, Coordinate position) {}
     record Progress(int version, String stage, String epoch, Coordinate position, Coordinate upstream,
@@ -160,7 +160,7 @@ final class ShadowTopology {
                         Serdes.ByteArray().serializer(), "capture-cut-v1")
                 .addSource("cut-work-source-v1", Serdes.String().deserializer(), Serdes.ByteArray().deserializer(),
                         additions.work())
-                .addProcessor("coordinate-cut-v1", () -> coordinator.worker(json, clock, metrics, additions.observations()),
+                .addProcessor("coordinate-cut-v1", () -> coordinator.worker(json, clock, metrics, additions.observations(), additions.contracts()),
                         "cut-work-source-v1")
                 .addStateStore(Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore(ChainCutCoordinator.PENDING),
                         Serdes.String(), Serdes.ByteArray()), "coordinate-cut-v1")
@@ -173,6 +173,8 @@ final class ShadowTopology {
                         Duration.ofMinutes(5), Duration.ofMillis(1), false), Serdes.String(), Serdes.ByteArray()),
                         "coordinate-cut-v1")
                 .addSink("chain-shadow-v2", additions.observations(), Serdes.String().serializer(),
+                        Serdes.ByteArray().serializer(), "coordinate-cut-v1")
+                .addSink("contract-shadow-v2", additions.contracts(), Serdes.String().serializer(),
                         Serdes.ByteArray().serializer(), "coordinate-cut-v1")
                 .addSink("cut-worker-lifecycle-v1", additions.lifecycle(), Serdes.String().serializer(),
                         Serdes.ByteArray().serializer(), "coordinate-cut-v1");
@@ -234,9 +236,11 @@ final class ShadowTopology {
     private abstract class Stage extends ContextualProcessor<String, byte[], String, byte[]> {
         private final String stage;
         private KeyValueStore<String, String> epochStore;
+        private final io.micrometer.core.instrument.Timer routeEncode;
 
         Stage(String stage) {
             this.stage = stage;
+            routeEncode = metrics.timer("qfae.shadow.route.encode", "stage", stage);
         }
 
         @Override
@@ -272,10 +276,14 @@ final class ShadowTopology {
             metrics.counter("qfae.shadow.outcomes", "stage", stage, "reason", disposition.name()).increment();
         }
 
-        void route(RoutingPlan.Shard shard, CanonicalObservation observation, Coordinate contextVersion, long ts) {
-            send(stage + "-shards-v1", plan.route(shard),
-                    new Routed(1, fingerprint, observation, contextVersion, coordinate()), ts);
-            metrics.counter("qfae.shadow.routed", "kind", contextVersion == null ? "option" : "context").increment();
+        void route(List<RoutingPlan.Shard> shards, CanonicalObservation observation, Coordinate contextVersion, long ts) {
+            if (shards.isEmpty()) return;
+            var routed = new Routed(1, fingerprint, observation, contextVersion, coordinate());
+            byte[] payload = routeEncode.record(() -> encode(routed));
+            for (var shard : shards) {
+                context().forward(new Record<>(plan.route(shard), payload, ts), stage + "-shards-v1");
+            }
+            metrics.counter("qfae.shadow.routed", "kind", contextVersion == null ? "option" : "context").increment(shards.size());
         }
     }
 
@@ -354,7 +362,7 @@ final class ShadowTopology {
                 if (!plan.placements().containsKey(shard)) {
                     return Reason.MISSING_REFERENCE;
                 }
-                route(shard, observation, null, ts);
+                route(List.of(shard), observation, null, ts);
             } else {
                 send("context-sink-v1", observation.instrument().underlyingId().toString(),
                         new JournalEntry(1, fingerprint, observation), ts);
@@ -402,9 +410,8 @@ final class ShadowTopology {
                 hot.put(key, previous);
                 if (hot.size() > HOT_CONTEXTS) hot.pollFirstEntry();
             }
-            for (RoutingPlan.Shard shard : contextTargets.getOrDefault(observation.instrument().underlyingId(), List.of())) {
-                route(shard, observation, version, record.timestamp());
-            }
+            route(contextTargets.getOrDefault(observation.instrument().underlyingId(), List.of()), observation, version,
+                    record.timestamp());
             Coordinate source = origin(observation);
             progress(record.key(), source, source, observation.id(), Reason.ACCEPTED, record.timestamp());
         }

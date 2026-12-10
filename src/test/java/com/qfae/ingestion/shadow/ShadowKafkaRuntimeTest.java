@@ -107,22 +107,34 @@ class ShadowKafkaRuntimeTest {
                     }
                     var destination = new TopicPartition(cutTopics.observations(), 0);
                     var lifecycle = new TopicPartition(cutTopics.lifecycle(), 0);
-                    reader.assign(List.of(destination, lifecycle));
-                    reader.seekToBeginning(List.of(destination, lifecycle));
+                    var contracts = new TopicPartition(cutTopics.contracts(), 0);
+                    reader.assign(List.of(destination, lifecycle, contracts));
+                    reader.seekToBeginning(List.of(destination, lifecycle, contracts));
                     var received = new java.util.ArrayList<ChainCutAnalytics.Envelope>();
+                    var legs = new java.util.HashMap<String, ContractCutObservation>();
                     var dispositions = new java.util.ArrayList<ShadowTopology.CutLifecycle>();
                     await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
                         for (var record : reader.poll(Duration.ofMillis(150))) {
                             if (record.topic().equals(cutTopics.lifecycle())) {
                                 dispositions.add(JSON.readValue(record.value(), ShadowTopology.CutLifecycle.class));
+                            } else if (record.topic().equals(cutTopics.contracts())) {
+                                assertThat(legs.put(record.key(), JSON.readValue(record.value(), ContractCutObservation.class))).isNull();
                             } else received.add(JSON.readValue(record.value(), ChainCutAnalytics.Envelope.class));
                         }
                         assertThat(received).as("cut lifecycle %s", dispositions).hasSize(1);
+                        assertThat(legs).containsOnlyKeys(CALL.toString(), PUT.toString());
                     });
                     assertThat(received.getFirst().payload().observedOiPcr()).isEqualTo("0.5");
                     assertThat(received.getFirst().payload().coverage().eligible()).isEqualTo(2);
                     assertThat(received.getFirst().eligibleForPointInTime()).isTrue();
                     assertThat(received.getFirst().payload().causalPrefix().fences()).hasSize(4);
+                    legs.values().forEach(leg -> {
+                        var chain = received.getFirst();
+                        assertThat(leg.chainEventId()).isEqualTo(chain.eventId());
+                        assertThat(leg.eligibleForPointInTime()).isTrue();
+                        assertThat(leg.contract()).isIn(chain.payload().legs());
+                        assertThat(leg.carry()).isEqualTo(cut.carry());
+                    });
                 } finally {
                     runtime.stop();
                 }

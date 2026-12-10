@@ -43,7 +43,7 @@ final class ChainCutCoordinator {
     }
 
     ContextualProcessor<String, byte[], String, byte[]> worker(ObjectMapper json, Clock clock, MeterRegistry metrics,
-                                                               String outputTopic) {
+                                                               String outputTopic, String contractTopic) {
         return new ContextualProcessor<>() {
             private KeyValueStore<String, byte[]> pending;
             private WindowStore<String, byte[]> finished;
@@ -182,6 +182,12 @@ final class ChainCutCoordinator {
                         var bytes = encode(last == null ? event : event.superseding(last.eventId()));
                         if (bytes.length > 512 * 1024) throw new IllegalArgumentException("Chain output exceeds byte budget");
                         context().forward(new Record<>(scope, bytes, now), "chain-shadow-v2");
+                        if (event.payload() != null) {
+                            for (var leg : event.payload().legs()) {
+                                var contract = ContractCutObservation.from(event, active.cut().carry(), leg, contractTopic);
+                                context().forward(new Record<>(leg.contract().toString(), encode(contract), now), "contract-shadow-v2");
+                            }
+                        }
                         revisions.put(revisionKey, encode(next), revisionTime);
                         disposition = event.payload() == null ? "UNAVAILABLE" : event.completeness();
                         if (calculation.next() != null) prior.put(scope, encode(calculation.next()));

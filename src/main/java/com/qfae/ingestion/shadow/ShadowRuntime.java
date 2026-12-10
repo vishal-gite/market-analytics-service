@@ -196,6 +196,7 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
                         && !partition.topic().endsWith(".cut-lifecycle")
                         && !partition.topic().endsWith(".cut-admit")
                         && !partition.topic().endsWith(".v2-realized")
+                        && !partition.topic().endsWith(".v2-contract")
                         && (additionalTopics.isEmpty() || !partition.topic().equals(additionalTopics.getLast()))) {
                     throw new RetainedInputGap();
                 }

@@ -27,6 +27,7 @@ class ShadowChainProjectionPostgresTest {
             jdbc.execute("SET search_path TO " + schema + ", pg_catalog");
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V7__shadow_chain_observations.sql")));
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V8__shadow_chain_supersession.sql")));
+            jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V9__shadow_chain_revision_views.sql")));
             var transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
             var topic = "qfae-shadow-fixture.v1.epoch.v2-chain";
             var instrument = new UUID(0, 1);
@@ -55,13 +56,64 @@ class ShadowChainProjectionPostgresTest {
             });
             assertEquals(replacement, jdbc.queryForObject("SELECT event_id FROM shadow_chain_latest", UUID.class));
             assertEquals(3, jdbc.queryForObject("SELECT count(*) FROM shadow_chain_observation", Integer.class));
+            assertEquals(replacement, jdbc.queryForObject("SELECT event_id FROM shadow_chain_latest_revision", UUID.class));
+            jdbc.update("UPDATE shadow_chain_observation SET payload = jsonb_set(payload, '{eligibleForPointInTime}', 'true') WHERE event_id = ?", replacement);
+            assertEquals(replacement, jdbc.queryForObject("SELECT event_id FROM shadow_chain_latest_eligible", UUID.class));
+            var unavailable = new UUID(1, 4);
+            var newer = (com.fasterxml.jackson.databind.node.ObjectNode) ShadowFoundationTest.JSON.readTree(
+                    envelope(unavailable, instrument, expires, cut.plusSeconds(1), cut.plusSeconds(6)));
+            newer.putNull("payload");
+            transaction.executeWithoutResult(status -> ShadowChainProjection.materialize(
+                    jdbc, ShadowFoundationTest.JSON, topic, scope, newer.toString()));
+            assertEquals(unavailable, jdbc.queryForObject("SELECT event_id FROM shadow_chain_latest_revision", UUID.class));
+            assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM shadow_chain_latest_eligible", Integer.class));
             assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status ->
                     ShadowChainProjection.materialize(jdbc, ShadowFoundationTest.JSON, topic, scope,
                             envelope(latest, instrument, expires, cut.plusSeconds(1), cut.plusSeconds(2)))));
-            assertEquals(3, jdbc.queryForObject("SELECT count(*) FROM shadow_chain_observation", Integer.class));
+            assertEquals(4, jdbc.queryForObject("SELECT count(*) FROM shadow_chain_observation", Integer.class));
+            int benchmark = Integer.getInteger("qfae.chain.projection-benchmark-count", 0);
+            if (benchmark != 0) measureProjection(jdbc, transaction, topic, scope, instrument, expires, cut, benchmark);
         } finally {
             source.destroy();
         }
+    }
+
+    private static void measureProjection(JdbcTemplate jdbc, TransactionTemplate transaction, String topic, String scope,
+                                          UUID instrument, Instant expiry, Instant base, int count) {
+        assertTrue(count >= 100 && count <= 10_000);
+        var payloads = new String[count + 64];
+        for (int i = 0; i < payloads.length; i++) {
+            var cut = base.plusSeconds(i + 10);
+            payloads[i] = envelope(new UUID(2, i + 1), instrument, expiry, cut, cut);
+        }
+        for (int i = 0; i < 64; i++) {
+            String payload = payloads[i];
+            transaction.executeWithoutResult(tx -> ShadowChainProjection.materialize(
+                    jdbc, ShadowFoundationTest.JSON, topic, scope, payload));
+        }
+        String walStart = jdbc.queryForObject("SELECT pg_current_wal_insert_lsn()::text", String.class);
+        long[] samples = new long[count];
+        long started = System.nanoTime();
+        for (int i = 0; i < count; i++) {
+            String payload = payloads[i + 64];
+            long before = System.nanoTime();
+            transaction.executeWithoutResult(tx -> ShadowChainProjection.materialize(
+                    jdbc, ShadowFoundationTest.JSON, topic, scope, payload));
+            samples[i] = System.nanoTime() - before;
+        }
+        long elapsed = System.nanoTime() - started;
+        long wal = jdbc.queryForObject("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), CAST(? AS pg_lsn))", Long.class, walStart);
+        assertEquals(count + 68, jdbc.queryForObject("SELECT count(*) FROM shadow_chain_observation", Integer.class));
+        assertEquals(new UUID(2, payloads.length), jdbc.queryForObject("SELECT event_id FROM shadow_chain_latest", UUID.class));
+        java.util.Arrays.sort(samples);
+        System.out.printf(java.util.Locale.ROOT,
+                "CHAIN_SQL count=%d commits_per_sec=%.1f p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f p99_9_ms=%.3f max_ms=%.3f wal_bytes=%d%n",
+                count, count * 1e9 / elapsed, millis(samples, .5), millis(samples, .95), millis(samples, .99),
+                millis(samples, .999), millis(samples, 1), wal);
+    }
+
+    private static double millis(long[] samples, double fraction) {
+        return samples[(int) Math.ceil(samples.length * fraction) - 1] / 1e6;
     }
 
     private static String envelope(UUID event, UUID instrument, Instant expiry, Instant cut, Instant calculatedAt) {

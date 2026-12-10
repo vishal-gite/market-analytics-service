@@ -2,6 +2,8 @@
 
 ## Prompt 9 causal control and live volatility
 
+Deploy the `v2-contract` topic with the other private cut topics in a fresh shadow epoch. Pin its topic UUID and restrict consumers to the approved shadow namespace. It adds one output record per observed option leg. Apply V9 for the latest-revision and fail-closed eligible SQL views. Query those views by scope and calculation policy ID.
+
 Use a fresh isolated epoch. Pre-create and pin the added epoch topics cut-admit, cut-certified, cut-lifecycle, volatility-work and v2-realized with the same placement partition count and finite retention. Confine certified writes to the attestor and its own task fan-out.
 
 Enable qfae.shadow.chain-causal-enabled and submit the cut shape to cut-admit. The attestor runs on a separate bounded consumer and acknowledges admission after producer acknowledgement. This boundary is at least once. The task-owned downstream lifecycle is transactional. Incomplete attestation produces a durable disposition and falls back to ordinary partial handling if timely.
