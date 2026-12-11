@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.List;
 import java.util.UUID;
 import org.apache.kafka.streams.processor.api.ContextualProcessor;
@@ -16,7 +17,7 @@ import org.apache.kafka.streams.state.WindowStore;
 
 /** Existing volatility kernels run outside shard admission on immutable selected candle inputs. */
 final class VolatilityCutWork extends ContextualProcessor<String, byte[], String, byte[]> {
-    static final String REVISIONS = "live-volatility-revisions-v1";
+    static final String REVISIONS = "live-volatility-revisions-v2";
     record Policy(UUID instrument, String timeFrame, int bars, double periodsPerYear) {
         Policy {
             if (instrument == null || timeFrame == null || "ONE_DAY".equals(timeFrame)
@@ -26,11 +27,18 @@ final class VolatilityCutWork extends ContextualProcessor<String, byte[], String
             }
         }
     }
-    record Intent(String epoch, PointInTimeVolatility.Request request, List<CanonicalObservation> candles) {
-        Intent { candles = List.copyOf(candles); }
-        String key() { return request.instrument() + "/" + request.provider() + "/" + request.windowId() + "/" + request.marketCut(); }
+    record Intent(String epoch, PointInTimeVolatility.Request request, List<CanonicalObservation> candles,
+                  Map<Instant, Integer> disputes) {
+        Intent {
+            candles = List.copyOf(candles);
+            disputes = Map.copyOf(disputes);
+        }
+        String policy() { return CutIdentity.hash("nominal-intraday-v2", request.windowId(), request.periodsPerYear(),
+                request.referenceGeneration(), request.basis(), request.expected()); }
+        String key() { return request.instrument() + "/" + request.provider() + "/" + request.marketCut() + "/" + policy(); }
     }
-    record Head(Instant knownAt, UUID eventId, UUID revisionId) {}
+    record Evidence(int sequence, String digest, boolean conflicting) {}
+    record Head(Instant knownAt, UUID eventId, UUID revisionId, Map<String, Evidence> evidence) {}
     record Envelope(int schemaVersion, String eventType, String authority, String logicalKey, UUID eventId,
                     UUID revisionId, UUID supersedesEventId, Instant cutoffAt, Instant knowledgeCut,
                     Instant calculatedAt, Instant durablyAvailableAt, boolean eligibleForPointInTime,
@@ -69,8 +77,8 @@ final class VolatilityCutWork extends ContextualProcessor<String, byte[], String
         } catch (IOException | IllegalArgumentException invalid) {
             work = null;
         }
-        if (work == null || work.request() == null || !work.key().equals(record.key())
-                || work.request().expected().size() > 32 || work.candles().size() > 32) {
+        var proof = work == null || work.request() == null ? null : evidence(work);
+        if (proof == null || !work.key().equals(record.key())) {
             var source = context().recordMetadata().orElseThrow();
             var position = new ShadowTopology.Coordinate(source.topic(), source.partition(), source.offset());
             String id = CutIdentity.id("rejected-volatility-work", position).toString();
@@ -82,11 +90,12 @@ final class VolatilityCutWork extends ContextualProcessor<String, byte[], String
         long window = request.marketCut().toEpochMilli();
         var existing = revisions.fetch(record.key(), window);
         var past = existing == null ? null : read(existing);
-        if (past != null && past.knownAt().isAfter(request.knowledgeCut())) return;
-        var result = calculation.calculate(request, work.candles());
+        if (past != null && (past.knownAt().isAfter(request.knowledgeCut()) || !advances(past.evidence(), proof))) return;
+        boolean disputed = proof.values().stream().anyMatch(Evidence::conflicting);
+        var result = disputed ? PointInTimeVolatility.conflicting(request) : calculation.calculate(request, work.candles());
         var inputs = work.candles().stream().map(ChainCutAnalytics.Input::of).toList();
-        String config = CutIdentity.hash("nominal-intraday-v1", request.windowId(), request.periodsPerYear());
-        UUID revision = CutIdentity.id("realized-revision-v1", config, result, inputs);
+        String config = work.policy();
+        UUID revision = CutIdentity.id("realized-revision-v2", config, result, proof);
         if (past != null && past.revisionId().equals(revision)) return;
         UUID event = CutIdentity.id("realized-shadow-v1", work.epoch(), revision);
         var envelope = new Envelope(2, "REALIZED_VOLATILITY", "SHADOW", record.key(), event, revision,
@@ -94,7 +103,52 @@ final class VolatilityCutWork extends ContextualProcessor<String, byte[], String
                 null, false, request.referenceGeneration(), result.formulaVersion(), config, work.epoch(), inputs,
                 result, result.coverage());
         context().forward(new Record<>(record.key(), encode(envelope), record.timestamp()), "volatility-shadow-v2");
-        revisions.put(record.key(), encode(new Head(request.knowledgeCut(), event, revision)), window);
+        revisions.put(record.key(), encode(new Head(request.knowledgeCut(), event, revision, proof)), window);
+    }
+
+    static boolean advances(Map<String, Evidence> previous, Map<String, Evidence> next) {
+        if (previous.equals(next)) return false;
+        for (var entry : previous.entrySet()) {
+            var before = entry.getValue();
+            var after = next.get(entry.getKey());
+            if (after == null || after.sequence() < before.sequence()
+                    || after.sequence() == before.sequence() && !after.equals(before) && !after.conflicting()) return false;
+        }
+        return true;
+    }
+
+    private static Map<String, Evidence> evidence(Intent work) {
+        var request = work.request();
+        if (request.expected().size() > 32 || work.candles().size() + work.disputes().size() > 32) return null;
+        var slots = new java.util.HashMap<Instant, Instant>();
+        for (var slot : request.expected()) slots.put(slot.start(), slot.end());
+        var proof = new java.util.TreeMap<String, Evidence>();
+        for (var dispute : work.disputes().entrySet()) {
+            if (!slots.containsKey(dispute.getKey()) || dispute.getValue() < 0) return null;
+            proof.put(dispute.getKey().toString(), new Evidence(dispute.getValue(), null, true));
+        }
+        for (var o : work.candles()) {
+            var correction = o.body() instanceof CanonicalObservation.Correction c ? c : null;
+            var candle = correction == null && o.body() instanceof CanonicalObservation.Candle c ? c
+                    : correction == null ? null : correction.correctedCandle();
+            if (candle == null || !request.instrument().equals(o.instrument().canonicalId())
+                    || !request.provider().equals(o.instrument().provider()) || !o.quality().eligible()
+                    || !request.referenceGeneration().equals(o.quality().referenceGeneration())
+                    || o.clocks().knownAt().isAfter(request.knowledgeCut())
+                    || !request.timeFrame().equals(candle.timeFrame()) || !candle.bucketEndTime().equals(slots.get(candle.bucketStartTime()))
+                    || correction != null && (correction.correctionSequence() < 1 || correction.appliedAt().isAfter(request.knowledgeCut()))) return null;
+            if (proof.putIfAbsent(candle.bucketStartTime().toString(), new Evidence(
+                    correction == null ? 0 : correction.correctionSequence(), CutIdentity.hash(o.instrument(), o.body()), false)) != null) return null;
+        }
+        return proof;
+    }
+
+    static boolean sameCandle(CanonicalObservation.Candle a, CanonicalObservation.Candle b) {
+        return a.bucketStartTime().equals(b.bucketStartTime()) && a.bucketEndTime().equals(b.bucketEndTime())
+                && a.timeFrame().equals(b.timeFrame()) && a.open().compareTo(b.open()) == 0 && a.high().compareTo(b.high()) == 0
+                && a.low().compareTo(b.low()) == 0 && a.close().compareTo(b.close()) == 0 && a.volume() == b.volume()
+                && java.util.Objects.equals(a.openInterest(), b.openInterest()) && a.tickCount() == b.tickCount()
+                && a.isClosed() == b.isClosed() && a.isSynthetic() == b.isSynthetic();
     }
 
     private Head read(byte[] data) {

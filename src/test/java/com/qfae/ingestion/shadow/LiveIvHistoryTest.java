@@ -43,6 +43,19 @@ class LiveIvHistoryTest {
         assertThat(LiveIvHistory.evaluate(POLICY, "policy", third.state(), sample(4, 5, 5, .30, PremiumSource.BID)).state()).isNull();
     }
 
+    @Test
+    void conflictingImmutableValuationCannotMutateHistoryAndPoliciesDoNotShareWatermarks() {
+        var original = LiveIvHistory.evaluate(POLICY, "policy-a", null, sample(1, 1, 3, .20, PremiumSource.MID));
+        var conflict = LiveIvHistory.evaluate(POLICY, "policy-a", original.state(), sample(1, 1, 3, .30, PremiumSource.MID));
+        assertThat(conflict.comparison().status()).isEqualTo("INCONSISTENT_HISTORY");
+        assertThat(conflict.state()).isNull();
+        assertThat(original.state().samples()).containsExactly(sample(1, 1, 3, .20, PremiumSource.MID));
+
+        var independent = LiveIvHistory.evaluate(POLICY, "policy-b", original.state(), sample(2, 1, 2, .25, PremiumSource.MID));
+        assertThat(independent.comparison().status()).isEqualTo("INSUFFICIENT_HISTORY");
+        assertThat(independent.state().samples()).containsExactly(sample(2, 1, 2, .25, PremiumSource.MID));
+    }
+
     private static PointInTimeIvHistory.Sample sample(int quote, int observed, int valued, double iv, PremiumSource basis) {
         var cohort = new PointInTimeIvHistory.Cohort(new UUID(1, 1), new UUID(1, 2), START.plusSeconds(86400),
                 PricingModelType.BLACK_SCHOLES_MERTON, basis, "fixture", "formula");

@@ -1,5 +1,22 @@
 # Execution tracker
 
+## Prompt 10.1-R2A correction and revision integrity
+
+Starting revisions QFAE `0e73bf46e7d1c28b31e91e4cbd82f54f028437b8` and MBDC `2967335ea98ddf0c8d930185e7fb3c05bc1e16f3`. The compatible MBDC row-lock revision is `c090ece2df5e97145259a3e35881950c0b14abdc`. Scope and remaining limits are recorded in the [event contracts](../architecture/DATA_AND_EVENT_CONTRACTS.md#candle-correction-authority-and-current-contract-eligibility).
+
+| Requirement | Implementation and verification boundary |
+| --- | --- |
+| R2A-01, R2A-04 | MBDC locks the persisted candle during correction. QFAE requires before-image agreement and a contiguous sequence. Retained reordering is bounded. Quote and reference authority are separate, and ordinary broker snapshots carry no retraction provenance. |
+| R2A-02, R2A-03, R2A-05 | Candle equal-coverage replacements and conflict downgrades publish immutable realized-volatility revisions. Generic quote-based chain correction and durable withdrawal after budget failure remain open. |
+| R2A-06 | Existing accepted same-cut scoped withdrawals remain. V13 withholds current eligibility at evidenced expiry. Autonomous expiry events and cross-epoch lifecycle remain open. |
+| R2A-07 | ISOLATED RUNTIME VERIFIED for the existing atomic chain/contract preparation, injected transaction abort and recovery. Authority-backed chain withdrawal after publication-budget failure remains open. |
+| R2A-08, R2A-09 | IV preserves comparison digest and lineage and fails closed on conflicting valuation identity. Authoritative IV sample replacement requires quote correction provenance. |
+| R2A-10 | History is scope/contract/policy isolated with the existing bounded sweep. Broad restoration and outside-retention recovery qualification remain open. |
+| R2A-11 | INTEGRATION VERIFIED for expiry-aware V13 reads over immutable V12 revisions, including both sides of the exact expiry instant. Observed-prefix queries keep separate availability semantics. |
+| R2A-12, R2A-13 | QFAE opt-in verification passed with 168 of 179 tests and 11 skips. Three independent numerical oracle outputs matched the existing references. The MBDC correction group passed five tests, including two isolated PostgreSQL cases. Separate legacy PostgreSQL checks exposed migration setup and JDBC-binding errors. |
+
+Comparable 2,000-input ingress smoke runs measured 286.5 and 321.5 completed input equivalents/s before and after, with p99 times of 5.28 and 4.70 seconds. Both runs used the same fixture while the MBDC suite was running, and both finished with a drain after the last submission. The sustained 1,000/s gate remains unqualified. Batch 4 production authority remains unchanged.
+
 ## Prompt 10.1-R cross-service correctness
 
 Starting revisions QFAE `0190abd80b7e9f28fe790c4a39c62246ec501dba` and MBDC `b71d687e99ec9f610468795cbdced3d20a46358e`. MBDC's controlled upstream exception is published at `2967335ea98ddf0c8d930185e7fb3c05bc1e16f3`. Batch 4 remains partially implemented.

@@ -222,7 +222,7 @@ final class ChainCutCoordinator {
                 var historyWrites = new java.util.LinkedHashMap<String, byte[]>();
                 for (var sample : calculation.midSamples()) {
                     var contract = sample.cohort().contract();
-                    String historyKey = scope + "/" + contract;
+                    String historyKey = scope + "/" + contract + "/" + event.calculationConfigHash();
                     byte[] stored = ivHistory.get(historyKey);
                     var update = LiveIvHistory.evaluate(historyPolicy, event.calculationConfigHash(),
                             stored == null ? null : decode(stored, LiveIvHistory.State.class), sample);

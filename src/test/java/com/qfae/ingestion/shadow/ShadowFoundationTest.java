@@ -287,24 +287,26 @@ class ShadowFoundationTest {
                     .containsExactly(START.plusSeconds(2), START.plusSeconds(4));
 
             var bar = fixture("frozen-candle.json");
+            corrections.pipeInput(CALL.toString(), envelope("CANDLE_CORRECTED", bar, bar, 1, UUID.randomUUID()), NOW);
             candles.pipeInput(CALL.toString(), envelope("CANDLE_ONE_MINUTE", bar, bar, 0, null), NOW);
+            corrections.pipeInput(CALL.toString(), envelope("CANDLE_CORRECTED", bar, bar, 3, UUID.randomUUID()), NOW);
             UUID correction = UUID.randomUUID();
             byte[] version2 = envelope("CANDLE_CORRECTED", bar, bar, 2, correction);
             corrections.pipeInput(CALL.toString(), version2, NOW);
             corrections.pipeInput(CALL.toString(), envelope("CANDLE_CORRECTED", bar, bar, 2, correction), NOW);
-            corrections.pipeInput(CALL.toString(), envelope("CANDLE_CORRECTED", bar, bar, 2, UUID.randomUUID()), NOW);
+            corrections.pipeInput(CALL.toString(), envelope("CANDLE_CORRECTED", bar, bar, 3, UUID.randomUUID()), NOW);
             corrections.pipeInput(CALL.toString(), envelope("CANDLE_CORRECTED", bar, bar, 1, UUID.randomUUID()), NOW);
             candles.pipeInput(CALL.toString(), envelope("CANDLE_ONE_MINUTE", bar, bar, 0, null), NOW);
 
             var stored = driver.<String, byte[]>getWindowStore(ShadowTopology.CANDLES)
                     .fetch(shard + "/" + CALL + "/kite/201/ONE_MINUTE", START.toEpochMilli());
-            assertThat(JSON.readValue(stored, ShadowTopology.StoredBar.class).sequence()).isEqualTo(2);
+            assertThat(JSON.readValue(stored, ShadowTopology.StoredBar.class).sequence()).isEqualTo(3);
             var decisions = new java.util.ArrayList<Reason>();
             for (byte[] message : progress.readValuesToList()) {
                 decisions.add(JSON.readValue(message, ShadowTopology.Progress.class).disposition());
             }
             assertThat(decisions).contains(Reason.DUPLICATE, Reason.CONFLICTING_EVENT,
-                    Reason.CONFLICTING_CORRECTION, Reason.STALE_CORRECTION);
+                    Reason.CONFLICTING_CORRECTION, Reason.STALE_CORRECTION, Reason.DEFERRED_CORRECTION);
 
             var mismatched = new ShadowTopology.JournalEntry(1, "different-deployment",
                     JSON.readValue(committed.getFirst(), ShadowTopology.JournalEntry.class).observation());
@@ -460,13 +462,30 @@ class ShadowFoundationTest {
             var revised = middle.deepCopy();
             revised.put("close", 102.0);
             revised.put("high", 104.0);
-            var command = (ObjectNode) JSON.readTree(envelope("CANDLE_CORRECTED", middle, revised, 2, UUID.randomUUID()));
+            var wrong = middle.deepCopy().put("high", 990.0);
+            var unrelated = (ObjectNode) JSON.readTree(envelope("CANDLE_CORRECTED", wrong, revised, 1, UUID.randomUUID()));
+            ((ObjectNode) unrelated.path("payload")).put("bucketStartTime", START.plusSeconds(60).toString());
+            corrections.pipeInput(CALL.toString(), JSON.writeValueAsBytes(unrelated), NOW);
+            assertThat(output.isEmpty()).isTrue();
+            var command = (ObjectNode) JSON.readTree(envelope("CANDLE_CORRECTED", middle, revised, 1, UUID.randomUUID()));
             ((ObjectNode) command.path("payload")).put("bucketStartTime", START.plusSeconds(60).toString());
             corrections.pipeInput(CALL.toString(), JSON.writeValueAsBytes(command), NOW);
             var after = JSON.readTree(output.readValue());
             assertThat(after.path("supersedesEventId").asText()).isEqualTo(original.path("eventId").asText());
+            assertThat(after.path("coverage").path("matchedBars").asInt()).isEqualTo(3);
+            double shiftedReturn = Math.log(102.0 / middle.path("close").asDouble());
             assertThat(after.path("payload").path("intradayRealizedVariance").asDouble())
-                    .isNotEqualTo(original.path("payload").path("intradayRealizedVariance").asDouble());
+                    .isCloseTo(2 * shiftedReturn * shiftedReturn, org.assertj.core.data.Offset.offset(1e-14));
+            var conflicting = (ObjectNode) JSON.readTree(envelope("CANDLE_CORRECTED", middle, revised.deepCopy().put("high", 105.0),
+                    1, UUID.randomUUID()));
+            ((ObjectNode) conflicting.path("payload")).put("bucketStartTime", START.plusSeconds(60).toString());
+            corrections.pipeInput(CALL.toString(), JSON.writeValueAsBytes(conflicting), NOW);
+            var invalidated = JSON.readTree(output.readValue());
+            assertThat(invalidated.path("supersedesEventId").asText()).isEqualTo(after.path("eventId").asText());
+            assertThat(invalidated.path("payload").path("status").asText()).isEqualTo("CONFLICTING_REVISIONS");
+            assertThat(invalidated.path("payload").path("intradayRealizedVariance").isNull()).isTrue();
+            corrections.pipeInput(CALL.toString(), JSON.writeValueAsBytes(command), NOW);
+            assertThat(output.isEmpty()).isTrue();
         }
     }
 

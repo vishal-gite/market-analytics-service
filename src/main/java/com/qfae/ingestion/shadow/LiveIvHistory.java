@@ -32,22 +32,30 @@ final class LiveIvHistory {
         if (!current.eligible() || current.cohort().premiumSource() != com.qfae.pricing.service.AlignedOptionValuation.PremiumSource.MID) {
             return unavailable("INELIGIBLE", policy, policyId, current);
         }
+        if (prior != null && !prior.policyId().equals(policyId)) prior = null;
+        if (prior != null && prior.samples().stream().anyMatch(sample ->
+                sample.valuationIdentity().equals(current.valuationIdentity()) && !sample.equals(current))) {
+            return unavailable("INCONSISTENT_HISTORY", policy, policyId, current);
+        }
         if (prior != null && (current.valuationAt().isBefore(prior.marketCut())
                 || current.knownAt().isBefore(prior.knowledgeCut()) || current.observedAt().isBefore(prior.lastObservation()))) {
             return unavailable("OUT_OF_ORDER", policy, policyId, current);
         }
         var from = current.valuationAt().minusSeconds(policy.lookbackSeconds());
         var samples = new ArrayList<PointInTimeIvHistory.Sample>();
-        if (prior != null && prior.policyId().equals(policyId)) {
+        if (prior != null) {
             prior.samples().stream().filter(s -> current.cohort().equals(s.cohort()) && !s.valuationAt().isBefore(from))
                     .forEach(samples::add);
         }
         var comparison = PointInTimeIvHistory.compare(current, samples, from, current.knownAt(), policy.minSamples());
-        var comparisonInputs = samples.stream().filter(s -> !s.sourceIdentity().equals(current.sourceIdentity())
+        var comparisonInputs = samples.stream().filter(s -> s.eligible() && !s.sourceIdentity().equals(current.sourceIdentity())
                 && s.valuationAt().isBefore(current.valuationAt()) && !s.knownAt().isAfter(current.knownAt()))
                 .sorted(java.util.Comparator.comparing(PointInTimeIvHistory.Sample::valuationAt)
                         .thenComparing(PointInTimeIvHistory.Sample::valuationIdentity)).toList();
-        boolean repeated = prior != null && prior.policyId().equals(policyId) && (prior.lastSourceId().equals(current.sourceIdentity())
+        if (comparison.status() == PointInTimeIvHistory.Status.INCONSISTENT_HISTORY) {
+            return unavailable("INCONSISTENT_HISTORY", policy, policyId, current);
+        }
+        boolean repeated = prior != null && (prior.lastSourceId().equals(current.sourceIdentity())
                 || prior.samples().stream().anyMatch(s -> s.sourceIdentity().equals(current.sourceIdentity())));
         if (!repeated) samples.add(current);
         if (samples.size() > policy.maxSamples()) samples.removeFirst();

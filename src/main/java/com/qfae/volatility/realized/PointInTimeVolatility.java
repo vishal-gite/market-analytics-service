@@ -193,6 +193,10 @@ public final class PointInTimeVolatility {
                 && o.clocks().marketAt() != null && !o.clocks().marketAt().isAfter(w.marketCut());
     }
 
+    public static Result conflicting(Request request) {
+        return unavailable(request, Status.CONFLICTING_REVISIONS, List.of(), List.of(), 0);
+    }
+
     private static Result unavailable(Request w, Status status, List<Slot> matched, List<UUID> revisions, int returns) {
         return new Result(VERSION, w, status, matched.size(), returns, null, null, null, null, null, null,
                 List.copyOf(revisions), List.copyOf(matched));

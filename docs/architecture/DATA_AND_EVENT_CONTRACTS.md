@@ -1,5 +1,13 @@
 # Data and event contracts
 
+## Candle correction authority and current contract eligibility
+
+Recurring normalized quote observations have no upstream retraction or correction operation. A candle correction can revise its own realized-volatility windows when the decoder verifies its bucket, provider and canonical mapping, and the shard matches its before image to the retained predecessor of the next sequence. A sequence gap waits in a journaled, per-bucket buffer of at most 32 observations. The shard emits an explicit overflow disposition. Once the gap resolves, the shard applies the verified candidates in sequence using a knowledge cut at reevaluation. Identical candidates deduplicate. Incompatible equal-sequence revisions withhold affected statistics and publish a conflicting volatility successor.
+
+The volatility worker compares the ordered slot evidence per provider, market cut and calculation policy. A higher verified sequence can change statistics without a coverage gain. Unrelated slots and policies have separate identities. Volatility output remains shadow-only and ineligible for model use while original-source completeness is unattested. This candle authority does not authorize rewrites of quote-based chain analytics or existing IV samples.
+
+V13 adds `shadow_current_contract` with the V12 scope, policy, instrument and exact cut arguments. It returns a current status and eligibility alongside the untouched immutable event payload. It requires parent and child eligibility, withholds at and after exact expiry, and preserves unresolved or tied results as no row. Historical and observed-prefix readers retain their separate semantics. Consumers requiring current eligibility must consult the new result fields rather than interpreting the original payload flag as a current decision.
+
 ## Immutable contract outputs and observed prefixes
 
 V12 projects the original contract event from the private read-committed contract topic into `shadow_contract_observation`. Chain and contract projections use separate offset groups and may arrive in either order. The immutable analytical read joins the stored contract event to a unique chain head under the requested policy. The older chain-leg extraction remains available for compatibility. A missing child projection withholds the full contract record. Projection of an identical event is idempotent and conflicting content is rejected.

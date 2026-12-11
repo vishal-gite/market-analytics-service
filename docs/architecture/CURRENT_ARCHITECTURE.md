@@ -1,5 +1,20 @@
 # Current Service 2 architecture
 
+## Scoped candle correction flow
+
+```mermaid
+flowchart LR
+    A["MBDC candle and correction topics"] --> B["QFAE read-committed journal and routing"]
+    B --> C["Shard owner validates candle predecessor"]
+    C --> D["Kafka changelog retains bounded sequence gaps"]
+    C --> E["Affected intraday volatility windows"]
+    E --> F["Worker publishes revision or conflict"]
+    G["Separate atomic chain and contract transaction"] --> H["Immutable PostgreSQL chain and contract projections"]
+    H --> I["Current expiry-aware eligibility and historical reads"]
+```
+
+Ordinary quotes follow the separate chain path. Broker snapshots do not carry authority to retract quote-derived analytics; full quote correction lifecycle remains open.
+
 The opt-in Batch 4 shadow lane connects explicit and configured automatic cuts to shard capture, bounded worker calculations, private grouped v2 output and optional PostgreSQL projection. A separate control listener attests retained Kafka input through journal, context and shard fences. Configured finalized and corrected intraday candles drive a separate realized-volatility worker. Venue-wide coverage and Service 3 production authority remain separate gates. [Current implementation](DATA_AND_EVENT_CONTRACTS.md#retained-source-prefix-contract)
 
 This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.

@@ -1,5 +1,11 @@
 # Existing configuration and verification
 
+## Candle revision and expiry rollout
+
+Use a fresh, explicitly provisioned shadow epoch for the changed candle admission and volatility head state. Do not reuse a prior epoch's changelog or authorize production publication from this change. The existing candle-retention window also bounds pending correction buckets, with a fixed maximum of 32 pending observations per bucket. Monitor the bounded `qfae.shadow.outcomes` dispositions `DEFERRED_CORRECTION`, `CORRECTION_BUFFER_FULL`, `UNVERIFIED_CORRECTION_PREDECESSOR` and `OUTSIDE_RETENTION`. Gaps that cannot be resolved in retained state require replay from a verified predecessor or operator reconciliation.
+
+Apply V13 for consumers opting into the new `shadow_current_contract` read. It uses the existing immutable projections and does not publish a Kafka expiry event. Keep the V12 observed-prefix contract for consumers that require evidence of a particular Kafka boundary.
+
 ## Prompt 9 causal control and live volatility
 
 Apply V12 before enabling SQL projection. The opt-in shadow projection now consumes both the configured chain topic and the corresponding `v2-contract` topic. Keep both topic identities pinned and provision independent read-committed groups. A fresh contract group starts at the retained beginning. Existing contract groups refuse missing or divergent SQL or broker positions, including a committed position below retention. Observed-prefix reads require a projection beginning at offset zero. Treat offsets from a recreated topic as a different evidence namespace. The IV worker sweeps up to 128 keys per task every 30 seconds and retires expired or inactive cache entries after a five-minute recovery grace. Immutable SQL events are not purged by the sweep.

@@ -1,5 +1,7 @@
 # Codebase navigation
 
+For candle correction cases, follow `MbdcObservationDecoder` to `ShadowTopology.ShardOwner` and `VolatilityCutWork`. For quote-derived revisions, inspect `ChainCutCoordinator` and `LiveIvHistory` independently. Current contract eligibility is exposed through V13; V12 retains the original immutable payload and observed-prefix evidence. See the [event contracts](../architecture/DATA_AND_EVENT_CONTRACTS.md#candle-correction-authority-and-current-contract-eligibility).
+
 For immutable contract queries, inspect `ShadowChainProjection.materializeContract` and V12. For deterministic IV evidence and cache retirement, inspect `LiveIvHistory.evaluate`, `LiveIvHistory.retired`, and the worker's bounded sweep in `ChainCutCoordinator`. [Consumer contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#immutable-contract-outputs-and-observed-prefixes)
 
 Prompt 9 starts at BrokerCutAttestor, CausalCutControl, CutCapture, ChainCutCoordinator and VolatilityCutWork. The [retained source prefix contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#retained-source-prefix-contract) separates broker-visible evidence from exchange completeness.

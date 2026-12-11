@@ -212,7 +212,8 @@ class ShadowKafkaRuntimeTest {
         var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(url + "?currentSchema=" + schema, "postgres", "");
         var jdbc = new org.springframework.jdbc.core.JdbcTemplate(source);
         for (String name : List.of("V7__shadow_chain_observations.sql", "V8__shadow_chain_supersession.sql",
-                "V10__shadow_chain_as_of_reads.sql", "V12__immutable_shadow_contract_observations.sql")) {
+                "V10__shadow_chain_as_of_reads.sql", "V12__immutable_shadow_contract_observations.sql",
+                "V13__shadow_current_contract_expiry.sql")) {
             jdbc.execute(java.nio.file.Files.readString(Path.of("src/main/resources/db/migration", name)));
         }
         var transactions = new org.springframework.jdbc.datasource.DataSourceTransactionManager(source);
@@ -235,6 +236,14 @@ class ShadowKafkaRuntimeTest {
                         UUID.class, topics.observations() + "|" + cut.scope(), topics.contracts(), 0, next, CALL,
                         chain.calculationConfigHash());
                 assertThat(legs.get(visible).eligibleForPointInTime()).isTrue();
+                var beforeExpiry = cut.expiry().minusNanos(1);
+                String status = "SELECT current_status FROM shadow_current_contract(?, ?, ?, ?, ?, ?, ?)";
+                assertThat(jdbc.queryForObject(status, String.class, topics.observations() + "|" + cut.scope(),
+                        chain.calculationConfigHash(), CALL, beforeExpiry.getEpochSecond(), beforeExpiry.getNano(),
+                        beforeExpiry.getEpochSecond(), beforeExpiry.getNano())).isEqualTo("ELIGIBLE");
+                assertThat(jdbc.queryForObject(status, String.class, topics.observations() + "|" + cut.scope(),
+                        chain.calculationConfigHash(), CALL, cut.expiry().getEpochSecond(), cut.expiry().getNano(),
+                        cut.expiry().getEpochSecond(), cut.expiry().getNano())).isEqualTo("EXPIRED");
                 contractListener.stop();
                 contractListener.start();
                 await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
@@ -254,7 +263,7 @@ class ShadowKafkaRuntimeTest {
         String namespace = "qfae-shadow-it-" + UUID.randomUUID().toString().substring(0, 8);
         var plan = routing(2);
         var topics = ShadowTopology.Topics.from(namespace, plan.epoch());
-        var broker = new EmbeddedKafkaKraftBroker(1, 2, TICKS, CORRECTED)
+        var broker = new EmbeddedKafkaKraftBroker(1, 2, TICKS, CANDLES, CORRECTED)
                 .brokerProperties(Map.of("transaction.state.log.replication.factor", "1",
                         "transaction.state.log.min.isr", "1", "offsets.topic.replication.factor", "1",
                         "transaction.state.log.num.partitions", "2", "offsets.topic.num.partitions", "2",
@@ -338,9 +347,24 @@ class ShadowKafkaRuntimeTest {
                 });
 
                 var bar = fixture("frozen-candle.json");
+                var progressReasons = new java.util.ArrayList<CanonicalObservation.Reason>();
+                producer.beginTransaction();
+                var original = producer.send(new ProducerRecord<>(CANDLES, 0, NOW.toEpochMilli(), CALL.toString(),
+                        envelope("CANDLE_ONE_MINUTE", bar, bar, 0, null))).get(10, TimeUnit.SECONDS);
+                producer.commitTransaction();
+                await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                    for (var output : reader.poll(Duration.ofMillis(200))) {
+                        var progress = JSON.readValue(output.value(), ShadowTopology.Progress.class);
+                        if (progress.stage().equals("shard") && progress.source().topic().equals(CANDLES)
+                                && progress.source().offset() == original.offset()) progressReasons.add(progress.disposition());
+                    }
+                    assertThat(progressReasons).contains(CanonicalObservation.Reason.ACCEPTED);
+                });
                 producer.beginTransaction();
                 producer.send(new ProducerRecord<>(CORRECTED, 0, NOW.toEpochMilli(), CALL.toString(),
                         envelope("CANDLE_CORRECTED", bar, bar, 2, UUID.randomUUID()))).get(10, TimeUnit.SECONDS);
+                producer.send(new ProducerRecord<>(CORRECTED, 0, NOW.toEpochMilli(), CALL.toString(),
+                        envelope("CANDLE_CORRECTED", bar, bar, 1, UUID.randomUUID()))).get(10, TimeUnit.SECONDS);
                 producer.commitTransaction();
 
                 int totalTasks = taskCount(first) + taskCount(second);
@@ -366,7 +390,7 @@ class ShadowKafkaRuntimeTest {
         String namespace = "qfae-shadow-fault-" + UUID.randomUUID().toString().substring(0, 8);
         var plan = routing(2);
         var topics = ShadowTopology.Topics.from(namespace, plan.epoch());
-        var broker = new EmbeddedKafkaKraftBroker(1, 2, TICKS, CORRECTED)
+        var broker = new EmbeddedKafkaKraftBroker(1, 2, TICKS, CANDLES, CORRECTED)
                 .brokerProperties(Map.of("transaction.state.log.replication.factor", "1",
                         "transaction.state.log.min.isr", "1", "offsets.topic.replication.factor", "1",
                         "transaction.state.log.num.partitions", "2", "offsets.topic.num.partitions", "2",
@@ -444,12 +468,12 @@ class ShadowKafkaRuntimeTest {
     private KafkaStreams streams(String servers, String namespace, String directory, RoutingPlan plan,
                                  ShadowTopology.Topics topics, SimpleMeterRegistry metrics) {
         var settings = new ShadowConfiguration.Settings(servers, namespace, state.resolve("fixture-manifest.json"),
-                state.resolve(directory), true, 1, 32, Duration.ofHours(1), 4_294_967_296L, List.of(TICKS, CORRECTED));
+                state.resolve(directory), true, 1, 32, Duration.ofHours(1), 4_294_967_296L, List.of(TICKS, CANDLES, CORRECTED));
         var properties = ShadowRuntime.configuration(settings, plan.epoch());
         properties.put("consumer.session.timeout.ms", 8_000);
         properties.put("consumer.heartbeat.interval.ms", 2_000);
         return new KafkaStreams(new ShadowTopology(JSON, references(), plan, topics, Clock.fixed(NOW, ZoneOffset.UTC),
-                metrics, "isolated-broker-fixture", 32, Duration.ofHours(1)).build(TICKS, CORRECTED),
+                metrics, "isolated-broker-fixture", 32, Duration.ofHours(1)).build(TICKS, CANDLES, CORRECTED),
                 properties);
     }
 

@@ -1,5 +1,9 @@
 # Testing and operational acceptance
 
+## Authoritative candle regression
+
+`ShadowFoundationTest` exercises source-shaped late-candle events, a missing or inconsistent predecessor, equal-coverage replacement, duplicate and stale dispositions, and a conflicting result that omits variance. `LiveIvHistoryTest` covers policy isolation and rejection of different contents under the same valuation identity. The opt-in `ShadowKafkaRuntimeTest` exercises committed correction sequence restoration and chain/contract transaction abort. Its isolated PostgreSQL run checks immutable revisions and expiry eligibility immediately before and at the exact boundary. Enable them with the existing Kafka and projection opt-ins. These cases do not establish broker quote retraction or production performance.
+
 Prompt 10.1 adds atomic publication preparation checks in `ShadowFoundationTest`, midpoint history admission and restoration checks in `LiveIvHistoryTest`, and real Kafka coverage in `ShadowKafkaRuntimeTest`. The Kafka test commits a partial cut, aborts its eligible replacement after forwarding, proves the replacement invisible to a read-committed consumer, restarts the task, and checks both parent and contract predecessor identities. `ShadowChainProjectionPostgresTest` applies V7–V11 in a disposable schema and checks immutable replay, missing parents, explicit policy/as-of bounds and the exact-cut term-structure read model. Its term-structure cases use seeded SQL evidence. They do not exercise a multi-expiry Kafka scheduler.
 
 ## Batch 4 shadow verification

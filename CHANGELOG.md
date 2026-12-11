@@ -1,5 +1,11 @@
 # Changelog
 
+## Candle revision authority and live contract expiry
+
+- Validate and retain sequenced candle corrections, publish equal-coverage realized-volatility replacements, and withhold statistics on contradictory authority.
+- Add V13 expiry-aware contract eligibility without changing immutable historical observations.
+- Isolate live midpoint-IV history by policy and reject conflicting immutable valuation content.
+
 ## QFAE technical identity
 
 - Adopt `com.qfae`, `QfaeApplication`, canonical Maven and Spring identities, and the `qfae` container and operational namespaces.

@@ -63,7 +63,7 @@ final class ShadowTopology {
     record JournalEntry(int version, String planFingerprint, CanonicalObservation observation) {}
     record Seen(String fingerprint) {}
     record StoredBar(int sequence, UUID correctionId, Candle original, Candle current, String reason, Instant appliedAt,
-                     Coordinate source, UUID observationId, CanonicalObservation latest) {
+                     Coordinate source, UUID observationId, CanonicalObservation latest, boolean conflicting) {
         boolean sameRevision(StoredBar other) {
             return sequence == other.sequence && java.util.Objects.equals(correctionId, other.correctionId)
                     && java.util.Objects.equals(original, other.original) && current.equals(other.current)
@@ -461,7 +461,7 @@ final class ShadowTopology {
                 throw new IllegalStateException("Observation cannot enter the selected shard");
             }
             String key = record.key() + "/" + routed.observation().instrument().canonicalId();
-            Reason decision = apply(key, routed.observation(), record.value());
+            Reason decision = apply(key, record.key(), routed.observation(), record.value());
             Coordinate position = coordinate();
             // This is the task's processed shard-topic position, not an upstream completeness watermark.
             prefixes.put("shard-input", position.offset() + 1);
@@ -520,7 +520,7 @@ final class ShadowTopology {
             }
         }
 
-        private Reason apply(String key, CanonicalObservation observation, byte[] routed) {
+        private Reason apply(String key, String route, CanonicalObservation observation, byte[] routed) {
             if (observation.body() instanceof Quote) {
                 return quotes.put(key, observation, routed);
             }
@@ -531,33 +531,93 @@ final class ShadowTopology {
                 return Reason.OUTSIDE_RETENTION;
             }
             String bucketKey = candleKey(key, observation.instrument(), bar.timeFrame());
+            Reason decision = applyBar(bucketKey, bucket, route, observation, bar, correction);
+            if (decision == Reason.DEFERRED_CORRECTION) return deferCorrection(bucketKey, bucket, observation);
+            if (decision == Reason.ACCEPTED || decision == Reason.CONFLICTING_CORRECTION) drainCorrections(bucketKey, bucket, route);
+            return decision;
+        }
+
+        private record PendingCorrections(List<CanonicalObservation> observations) {}
+
+        private Reason deferCorrection(String bucketKey, long bucket, CanonicalObservation observation) {
+            String key = bucketKey + "/pending";
+            byte[] raw = candles.fetch(key, bucket);
+            var pending = new java.util.ArrayList<CanonicalObservation>();
+            if (raw != null) pending.addAll(read(raw, PendingCorrections.class).observations());
+            if (pending.size() >= 32) return Reason.CORRECTION_BUFFER_FULL;
+            pending.add(observation);
+            candles.put(key, encode(new PendingCorrections(pending)), bucket);
+            return Reason.DEFERRED_CORRECTION;
+        }
+
+        private void drainCorrections(String bucketKey, long bucket, String route) {
+            String key = bucketKey + "/pending";
+            byte[] raw = candles.fetch(key, bucket);
+            if (raw == null) return;
+            var deferred = read(raw, PendingCorrections.class).observations().stream()
+                    .collect(java.util.stream.Collectors.groupingBy(o -> ((Correction) o.body()).correctionSequence(),
+                            java.util.TreeMap::new, java.util.stream.Collectors.toList()));
+            var pending = new java.util.ArrayList<CanonicalObservation>();
+            for (var group : deferred.values()) {
+                for (var observation : group) {
+                    var correction = (Correction) observation.body();
+                    var decision = applyBar(bucketKey, bucket, route, observation, correction.correctedCandle(), correction);
+                    if (decision == Reason.DEFERRED_CORRECTION) pending.add(observation);
+                    else {
+                        var outcome = new Progress(1, "shard-correction", plan.epoch(), coordinate(), null,
+                                origin(observation), observation.id(), route, decision);
+                        send("shard-progress-v1", "shard-correction/" + route + "/" + observation.id(), outcome, clock.millis());
+                        metrics.counter("qfae.shadow.outcomes", "stage", "shard-correction", "reason", decision.name()).increment();
+                    }
+                }
+            }
+            candles.put(key, pending.isEmpty() ? null : encode(new PendingCorrections(pending)), bucket);
+        }
+
+        private Reason applyBar(String bucketKey, long bucket, String route, CanonicalObservation observation, Candle bar, Correction correction) {
             byte[] raw = candles.fetch(bucketKey, bucket);
             StoredBar previous = raw == null ? null : read(raw, StoredBar.class);
             Coordinate source = origin(observation);
             var retained = volatilityPolicies.containsKey(observation.instrument().canonicalId()) ? observation : null;
-            StoredBar next = correction == null ? new StoredBar(0, null, null, bar, null, null, source, observation.id(), retained)
+            StoredBar next = correction == null ? new StoredBar(0, null, null, bar, null, null, source, observation.id(), retained, false)
                     : new StoredBar(correction.correctionSequence(), correction.correctionId(),
-                            correction.originalCandle(), bar, correction.reason(), correction.appliedAt(), source, observation.id(), retained);
+                            correction.originalCandle(), bar, correction.reason(), correction.appliedAt(), source, observation.id(), retained, false);
             if (previous != null) {
                 if (next.sequence() < previous.sequence()) {
                     return Reason.STALE_CORRECTION;
                 }
                 if (next.sequence() == previous.sequence() || next.correctionId() != null
                         && next.correctionId().equals(previous.correctionId())) {
-                    return next.sameRevision(previous) ? Reason.DUPLICATE : Reason.CONFLICTING_CORRECTION;
+                    if (next.sameRevision(previous)) return Reason.DUPLICATE;
+                    if (!previous.conflicting()) {
+                        var disputed = new StoredBar(previous.sequence(), previous.correctionId(), previous.original(), previous.current(),
+                                previous.reason(), previous.appliedAt(), previous.source(), previous.observationId(), previous.latest(), true);
+                        candles.put(bucketKey, encode(disputed), bucket);
+                        if (retained != null && ownsVolatilityWindow(route, observation)) enqueueVolatility(bucketKey, disputed, observation, true);
+                    }
+                    return Reason.CONFLICTING_CORRECTION;
                 }
             }
+            if (correction != null && previous != null && previous.conflicting()) {
+                return Reason.UNVERIFIED_CORRECTION_PREDECESSOR;
+            }
+            if (correction != null && (previous == null || next.sequence() > (long) previous.sequence() + 1)) {
+                return Reason.DEFERRED_CORRECTION;
+            }
+            if (correction != null && !VolatilityCutWork.sameCandle(previous.current(), next.original())) {
+                return Reason.UNVERIFIED_CORRECTION_PREDECESSOR;
+            }
             candles.put(bucketKey, encode(next), bucket);
-            if (retained != null && ownsVolatilityWindow(key, observation)) {
+            if (retained != null && ownsVolatilityWindow(route, observation)) {
                 enqueueVolatility(bucketKey, next, observation, correction != null);
             }
             return Reason.ACCEPTED;
         }
 
-        private boolean ownsVolatilityWindow(String key, CanonicalObservation observation) {
+        private boolean ownsVolatilityWindow(String route, CanonicalObservation observation) {
             if (observation.instrument().product() == Product.OPTION) return true;
             var targets = contextTargets.getOrDefault(observation.instrument().underlyingId(), List.of());
-            return !targets.isEmpty() && key.equals(plan.route(targets.getFirst()) + "/" + observation.instrument().canonicalId());
+            return !targets.isEmpty() && route.equals(plan.route(targets.getFirst()));
         }
 
         private void enqueueVolatility(String bucketKey, StoredBar revised, CanonicalObservation observation,
@@ -601,10 +661,12 @@ final class ShadowTopology {
                 return;
             }
             var inputs = new java.util.ArrayList<CanonicalObservation>();
+            var disputes = new java.util.TreeMap<Instant, Integer>();
             try (var rows = candles.fetch(bucketKey, first, last.bucketStartTime())) {
                 while (rows.hasNext()) {
-                    var value = read(rows.next().value, StoredBar.class).latest();
-                    if (value != null) inputs.add(value);
+                    var row = read(rows.next().value, StoredBar.class);
+                    if (row.conflicting()) disputes.put(row.current().bucketStartTime(), row.sequence());
+                    else if (row.latest() != null) inputs.add(row.latest());
                 }
             }
             var request = new com.qfae.volatility.realized.PointInTimeVolatility.Request(binding.canonicalId(),
@@ -612,7 +674,7 @@ final class ShadowTopology {
                     policy.timeFrame() + "/" + policy.bars(), policy.timeFrame(),
                     com.qfae.volatility.realized.PointInTimeVolatility.Basis.ADJACENT_INTRADAY,
                     last.bucketEndTime(), known, policy.periodsPerYear(), slots);
-            var work = new VolatilityCutWork.Intent(plan.epoch(), request, inputs);
+            var work = new VolatilityCutWork.Intent(plan.epoch(), request, inputs, disputes);
             send("volatility-work-v1", work.key(), work, known.toEpochMilli());
         }
     }

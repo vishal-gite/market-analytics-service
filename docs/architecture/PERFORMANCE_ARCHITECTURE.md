@@ -1,5 +1,21 @@
 # Performance architecture
 
+## Prompt 10.1-R2A ingress smoke
+
+`mvn -o -Dtest=ShadowLoadTest -Dqfae.shadow.load-test=true test` ran sequentially against the starting revision and R2A checkout on the same Windows host while the MBDC regression was active. The test submitted 2,000 synthetic inputs, each routed to two shards. This fixture excludes analytical calculation and SQL projection. Both runs drained all expected dispositions. Run-to-run contention prevents attribution of the difference to the correction implementation.
+
+| Measurement | Starting revision | R2A |
+| --- | ---: | ---: |
+| Submitted input/s | 994.7 | 998.8 |
+| Completed input equivalents/s | 286.5 | 321.5 |
+| Visibility p50 / p95 / p99 / p99.9 (ms) | 4,512 / 5,237 / 5,275 / 5,312 | 4,020 / 4,581 / 4,703 / 4,734 |
+| Outstanding shard dispositions at last submission | 3,988 | 3,925 |
+| Drain after last submission (ms) | 4,970 | 4,219 |
+| Process CPU / GC (ms) | 38,031 / 117 | 37,610 / 126 |
+| Allocated bytes | 674,602,064 | 673,167,576 |
+
+The sustained 1,000-input/s gate remains unqualified. Targeted correction tests confirm bounded window fan-out; this run supplies no sustained correction-load measurement.
+
 ## Prompt 10 qualification evidence
 
 The matched fixture used Java 21.0.9 on Windows (Core i7-1355U), one isolated in-process KRaft broker, two Streams threads, and one source partition carrying 2,000 synthetic spot records. Each source record fans out to two shards. Completed input equivalents are committed shard dispositions divided by two for this specific fixture. Both runs verify individual source offsets and disposition counts. A disposition includes a record explicitly outside bounded quote history. This fixture excludes chain computation, contract output and SQL projection. The pinned MBDC selection code defaults to NIFTY and BANKNIFTY, ten baseline strike wings and a 150 selected-subscription budget. Those defaults do not attest a deployed subscription universe or provider throughput.
