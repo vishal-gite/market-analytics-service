@@ -129,6 +129,15 @@ public final class ReferenceSnapshot {
         return new Resolution(binding, open ? Reason.ACCEPTED : Reason.OUTSIDE_SESSION, entry.expiresAt());
     }
 
+    Binding bindingAt(UUID id, String provider, Instant at, Instant known) {
+        var matches = ids.getOrDefault(id, List.of()).stream()
+                .filter(entry -> provider.equals(entry.binding().provider()) && effective(entry, at, known)).toList();
+        if (matches.size() != 1) return null;
+        var binding = matches.getFirst().binding();
+        var resolved = resolve(id, provider, binding.providerToken(), at, known);
+        return resolved.reason() == Reason.ACCEPTED ? resolved.binding() : null;
+    }
+
     boolean closesSession(Binding binding, Instant start, Instant end, Instant knownAt) {
         return sessions.getOrDefault(binding.exchange() + "/" + binding.segment(), List.of()).stream()
                 .anyMatch(session -> !start.isBefore(session.from()) && end.equals(session.to())

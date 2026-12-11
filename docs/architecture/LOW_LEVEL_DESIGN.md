@@ -14,6 +14,10 @@ Managed acquisition reads a bounded provider-qualified MBDC batch, with separate
 
 A reference-triggered request can share one exact cut with up to 16 configured compatible expiries of the same underlying, venue and cadence. A missing sibling is omitted from scheduling. Current term assembly still requires the complete requested expiry set.
 
+## Bounded candle evidence and daily volatility
+
+The private candle evidence control listener retrieves bounded outbox or calendar evidence and forwards replies to the owning shard. The shard uses the original correction anchor, the local comparison window and current knowledge time. Daily source and resolution use a 64-day store, a maximum of 32 trading slots and exact verified calendar coverage. Intraday windows retain their existing seven-day store and fixed-duration adjacency. Neither computation fetches HTTP inside a Streams task.
+
 ## Retained candle revision processing
 
 `ShadowTopology.ShardOwner` owns the committed candle and its bounded pending sequence gaps. It compares the numerical before image without treating decimal scale or candle generation time as a financial change. It records `DEFERRED_CORRECTION` at initial staging, and emits a `shard-correction` disposition when a predecessor permits reevaluation. An unresolved gap or overflow needs source replay or reconciliation. Conflict wins over choosing an arbitrary equal-sequence branch.

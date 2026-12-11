@@ -1,5 +1,9 @@
 # Numerical validation standard
 
+## Daily session observations
+
+An opt-in daily volatility window uses exact trading-session intervals and ordered calendar evidence from MBDC. Its configured periods per year apply per verified session. Consecutive trading sessions can cross verified closures. Close-to-close returns and the Yang–Zhang overnight term use the preceding eligible session close. The other OHLC estimators use the admitted within-session bars. A partial window exposes its observed coverage and keeps incomplete window estimates unavailable. The Friday-close correction fixture compares against independent log-return standard deviation with a tolerance of 1e-14.
+
 ## Batch 4 causal shadow fixtures
 
 `SettlementPayoffSweepTest` verifies M29 on strikes 90, 100 and 110. Direct intrinsic payoffs at the three strikes are 40, 20 and 40 INR in the first fixture. A second fixture gives 20 INR at all three strikes, so a spot of 105 selects 100 under the nearest-spot then lower-strike tie rule. The sweep uses exact `BigDecimal` arithmetic and applies no rounding. The shadow worker emits this statistic only for a fenced configured cohort with eligible, quantity-qualified OI across its constituents.

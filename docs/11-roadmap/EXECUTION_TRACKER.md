@@ -1,5 +1,20 @@
 # Execution tracker
 
+## Prompt 10.1-F1 upstream evidence
+
+- [x] Establish clean local and remote baselines and audit correction payloads, legacy schedule and live calculation paths.
+- [x] Persist identity with new outbox records and expose bounded correction plus verified calendar evidence.
+- [x] Connect the private Kafka evidence worker, pending-gap state and daily session windows.
+- [x] Verify focused PostgreSQL, topology, and independent numerical fixtures.
+- [x] Run actual isolated MBDC and QFAE against Kafka and TimescaleDB. Verify outbox recovery, a same-group hard restart before acknowledgement, and immutable daily supersession.
+- [x] Execute final QFAE, MBDC main and MBDC Flink regressions. The respective pass and skip counts are 182/5, 928/1 and 101/0.
+
+Compatible MBDC producer revision is `fe8c35c646c8ac9dce1f49f003afe6994b464fc2`. The controlled fixture recovered corrections 1–2 and 3–4 in the owning shard. The second job resumed after an injected HTTP 503 and a hard QFAE stop. A separately controlled Friday daily close correction preserved the earlier revision and produced a successor from five recorded dates, including two explicit closures.
+
+Legacy outbox payloads without recorded identity are unavailable through REST. Daily windows require a trusted calendar import and eligible, session-aligned daily candles within the supported retention window. This pass supplies the contract and processing path. It does not populate a production calendar or reconstruct provider history.
+
+The candle recovery and verified-calendar consumer contract is maintained in [data and event contracts](../architecture/DATA_AND_EVENT_CONTRACTS.md#candle-recovery-and-daily-session-evidence).
+
 ## Prompt 10.1-R2C correctness remediation
 
 Starting revisions QFAE eee7b843f49919038cdd9cb43c009001bd840d9a and MBDC d6d4048bffe0fe7ca4aff3ae6ac228c51397ec5f.

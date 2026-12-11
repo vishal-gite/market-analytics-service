@@ -74,7 +74,8 @@ class ShadowConfiguration {
                                    @Value("${qfae.shadow.chain-cuts-enabled:false}") boolean cutsEnabled,
                                    @Value("${qfae.shadow.chain-causal-enabled:false}") boolean causalEnabled,
                                    @Value("${qfae.shadow.reference-refresh-enabled:false}") boolean refreshEnabled,
-                                   @Value("${qfae.shadow.reference-rate-series:}") String rateSeries) throws java.io.IOException {
+                                   @Value("${qfae.shadow.reference-rate-series:}") String rateSeries,
+                                   @Value("${qfae.shadow.candle-evidence-enabled:false}") boolean candleEvidenceEnabled) throws java.io.IOException {
         ObjectMapper json = codec(mapper);
         if (Files.size(settings.manifest()) > 8 * 1024 * 1024) {
             throw new IllegalArgumentException("Shadow deployment manifest exceeds 8 MiB");
@@ -99,6 +100,10 @@ class ShadowConfiguration {
             if (!cutsEnabled || !causalEnabled) throw new IllegalArgumentException("Reference refresh requires causal cuts");
             fingerprint = CutIdentity.hash(fingerprint, "managed-reference-v1", rateSeries);
         }
+        if (candleEvidenceEnabled) {
+            if (!cutsEnabled) throw new IllegalArgumentException("Candle evidence requires shadow cuts");
+            fingerprint = CutIdentity.hash(fingerprint, "bounded-candle-evidence-v1");
+        }
         var builder = new ShadowTopology(json, references, routing, topics, Clock.systemUTC(), metrics,
                 fingerprint, settings.quoteHistory(), settings.dedupRetention());
         var sourceTopics = settings.sourceTopics().toArray(String[]::new);
@@ -107,10 +112,11 @@ class ShadowConfiguration {
         Topology topology = cutsEnabled ? builder.buildCuts(additional, new ChainCutCoordinator(new AlignedOptionValuation(solver),
                         config.ivHistory() == null ? LiveIvHistory.DEFAULT : config.ivHistory()),
                 config.autoCuts() == null ? List.of() : config.autoCuts(),
-                config.volatilityWindows() == null ? List.of() : config.volatilityWindows(), causalEnabled, sourceTopics)
+                config.volatilityWindows() == null ? List.of() : config.volatilityWindows(), causalEnabled, candleEvidenceEnabled, sourceTopics)
                 : builder.build(sourceTopics);
-        return new ShadowRuntime(settings, routing, topics, topology, metrics,
-                additional == null ? List.of() : additional.all(),
+        var owned = new java.util.ArrayList<>(additional == null ? List.<String>of() : additional.all());
+        if (candleEvidenceEnabled) owned.add(owned.size() - 1, additional.candleEvidence());
+        return new ShadowRuntime(settings, routing, topics, topology, metrics, owned,
                 config.topicIds() == null ? Map.of() : config.topicIds(), config);
     }
 

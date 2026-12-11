@@ -1,5 +1,11 @@
 # Existing configuration and verification
 
+## Candle evidence and daily volatility
+
+Set `qfae.shadow.candle-evidence-enabled=true` with shadow and chain cuts enabled. Provision the private `candle-evidence` epoch topic with the routing partition count and pin its UUID in the manifest. Use a new compatible epoch and the existing MBDC service token. The listener retries a temporary HTTP failure up to three times with bounded backoff. An exhausted or unavailable request leaves shard correction state unresolved and retains the result disposition. The worker acknowledges the job only after Kafka acknowledges the reply. Restrict the shard input and evidence topic to internal producers.
+
+A daily policy requires `marketdata.candles.htf` with eligible `ONE_DAY` evidence, exact recorded session bounds and a configured annualization. Import trusted calendar evidence in MBDC first. A missing day or prior candle must never be replaced by a fallback. The ordinary late-tick aggregation path publishes intraday candles and does not emit a verified daily base or daily correction on its own.
+
 ## Current scope registration and correction rollout
 
 Apply V16 before enabling chain cuts on the updated deployment. Bootstrap enrolls the configured manifest scopes in the active registry when they have no incumbent. Managed admission and current SQL reads require that registry and a fresh reference head. A new epoch does not overwrite an existing registration. The authorized deployment operator must verify isolated restoration and use a compare-and-set update of shadow_scope_authority.projected_scope for the matching namespace and logical scope before activating the successor. Existing historical rows remain available. Only the trusted certified-topic operator or control producer may submit a RevisionAuthority with independently validated evidence. Preserve topic ACLs and source-prefix proof. A missing predecessor requires reconciliation rather than forced replacement. The bounded authority path supports corrections within the retained five-minute market cut.

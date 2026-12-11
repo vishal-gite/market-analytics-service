@@ -1,5 +1,10 @@
 # Changelog
 
+## Prompt 10.1-F1
+
+- Resolve missing candle revisions on a private evidence worker using the retained MBDC outbox and task-owned before-image admission. An unresolved gap withholds affected shadow volatility.
+- Schedule opt-in daily windows from explicitly verified MBDC sessions and exact provider-qualified daily candles. Record calendar and candle lineage without changing the numerical kernels.
+
 ## Certified analytical correction and current scope authority
 
 - Accept predecessor-anchored corrections from the private certified control path and publish compact authoritative withdrawals when replacement output cannot be emitted.

@@ -1,5 +1,9 @@
 # Testing and operational acceptance
 
+## F1 evidence fixtures
+
+`CandleEvidenceTopologyTest` drives actual topology sources, private control replies and immutable output for a missing base, a missing intermediate prefix, provider mismatch, idempotent delivery, verified weekend adjacency and corrected previous close. MBDC's PostgreSQL fixture exercises V25 evidence and V44 session knowledge cuts. Review runtime evidence separately from TopologyTestDriver coverage.
+
 ## R2C transactional correction checks
 
 The isolated Kafka chain test exercises certified equal-coverage replacement, an oversized authorized replacement that commits a compact withdrawal, and redelivery of the old authority. The PostgreSQL test verifies a later-knowledge withdrawal of the same market cut while preserving the prior as-of selection. The managed query test verifies missing registrations, missing reference heads and an epoch transition with stale previous state.

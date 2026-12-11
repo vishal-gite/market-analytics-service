@@ -1,5 +1,7 @@
 # Service 2 engineering instructions
 
+For bounded candle recovery and daily volatility, use the [temporal evidence contract](docs/architecture/DATA_AND_EVENT_CONTRACTS.md#candle-recovery-and-daily-session-evidence). Preserve private topic ownership and explicit unknown coverage.
+
 Use the [certified correction contract](docs/architecture/DATA_AND_EVENT_CONTRACTS.md#certified-analytical-correction-and-current-epoch) for predecessor-anchored withdrawals. Do not infer source retractions from quote updates or use an absent managed lease as approval.
 
 Follow the [managed reference contract](docs/architecture/DATA_AND_EVENT_CONTRACTS.md#managed-reference-eligibility-and-withdrawal) when changing automatic admission or current reads. Keep reference refresh and withdrawal retry outside market processing threads, and preserve historical claims independently of current leases.

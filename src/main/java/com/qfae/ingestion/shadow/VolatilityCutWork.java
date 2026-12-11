@@ -20,7 +20,7 @@ final class VolatilityCutWork extends ContextualProcessor<String, byte[], String
     static final String REVISIONS = "live-volatility-revisions-v2";
     record Policy(UUID instrument, String timeFrame, int bars, double periodsPerYear) {
         Policy {
-            if (instrument == null || timeFrame == null || "ONE_DAY".equals(timeFrame)
+            if (instrument == null || timeFrame == null
                     || CanonicalObservation.Candle.nominalSeconds(timeFrame) == 0 || bars < 3 || bars > 32
                     || !Double.isFinite(periodsPerYear) || periodsPerYear <= 0) {
                 throw new IllegalArgumentException("Invalid live intraday volatility policy");
@@ -28,23 +28,32 @@ final class VolatilityCutWork extends ContextualProcessor<String, byte[], String
         }
     }
     record Intent(String epoch, PointInTimeVolatility.Request request, List<CanonicalObservation> candles,
-                  Map<Instant, Integer> disputes) {
+                  Map<Instant, Integer> disputes, List<UUID> calendarEvidence, Instant calendarRecordedAt) {
+        Intent(String epoch, PointInTimeVolatility.Request request, List<CanonicalObservation> candles,
+               Map<Instant, Integer> disputes) {
+            this(epoch, request, candles, disputes, List.of(), null);
+        }
         Intent {
             candles = List.copyOf(candles);
             disputes = Map.copyOf(disputes);
+            calendarEvidence = calendarEvidence == null ? List.of() : List.copyOf(calendarEvidence);
         }
-        String policy() { return CutIdentity.hash("nominal-intraday-v2", request.windowId(), request.periodsPerYear(),
+        String policy() {
+            if (request.basis() == PointInTimeVolatility.Basis.SUCCESSIVE_TRADING_SESSIONS) {
+                return CutIdentity.hash("verified-daily-v1", request.windowId(), request.periodsPerYear(), request.referenceGeneration());
+            }
+            return CutIdentity.hash("nominal-intraday-v2", request.windowId(), request.periodsPerYear(),
                 request.referenceGeneration(), request.basis(), request.expected()); }
         String key() { return request.instrument() + "/" + request.provider() + "/" + request.marketCut() + "/" + policy(); }
     }
     record Evidence(int sequence, String digest, boolean conflicting) {}
-    record Head(Instant knownAt, UUID eventId, UUID revisionId, Map<String, Evidence> evidence) {}
+    record Head(Instant knownAt, UUID eventId, UUID revisionId, Map<String, Evidence> evidence, Instant calendarRecordedAt) {}
     record Envelope(int schemaVersion, String eventType, String authority, String logicalKey, UUID eventId,
                     UUID revisionId, UUID supersedesEventId, Instant cutoffAt, Instant knowledgeCut,
                     Instant calculatedAt, Instant durablyAvailableAt, boolean eligibleForPointInTime,
                     String referenceSnapshotId, String formulaVersion, String calculationConfigHash,
                     String topologyEpoch, List<ChainCutAnalytics.Input> inputs, PointInTimeVolatility.Result payload,
-                    PointInTimeVolatility.Coverage coverage) {}
+                    PointInTimeVolatility.Coverage coverage, List<UUID> calendarEvidence) {}
 
     private final ObjectMapper json;
     private final Clock clock;
@@ -90,20 +99,30 @@ final class VolatilityCutWork extends ContextualProcessor<String, byte[], String
         long window = request.marketCut().toEpochMilli();
         var existing = revisions.fetch(record.key(), window);
         var past = existing == null ? null : read(existing);
-        if (past != null && (past.knownAt().isAfter(request.knowledgeCut()) || !advances(past.evidence(), proof))) return;
+        if (past != null && !advances(past, work, proof)) return;
         boolean disputed = proof.values().stream().anyMatch(Evidence::conflicting);
         var result = disputed ? PointInTimeVolatility.conflicting(request) : calculation.calculate(request, work.candles());
         var inputs = work.candles().stream().map(ChainCutAnalytics.Input::of).toList();
         String config = work.policy();
-        UUID revision = CutIdentity.id("realized-revision-v2", config, result, proof);
+        UUID revision = work.calendarEvidence().isEmpty() ? CutIdentity.id("realized-revision-v2", config, result, proof)
+                : CutIdentity.id("realized-daily-revision-v1", config, result, proof, work.calendarEvidence());
         if (past != null && past.revisionId().equals(revision)) return;
         UUID event = CutIdentity.id("realized-shadow-v1", work.epoch(), revision);
         var envelope = new Envelope(2, "REALIZED_VOLATILITY", "SHADOW", record.key(), event, revision,
                 past == null ? null : past.eventId(), request.marketCut(), request.knowledgeCut(), clock.instant(),
                 null, false, request.referenceGeneration(), result.formulaVersion(), config, work.epoch(), inputs,
-                result, result.coverage());
+                result, result.coverage(), work.calendarEvidence().isEmpty() ? null : work.calendarEvidence());
         context().forward(new Record<>(record.key(), encode(envelope), record.timestamp()), "volatility-shadow-v2");
-        revisions.put(record.key(), encode(new Head(request.knowledgeCut(), event, revision, proof)), window);
+        revisions.put(record.key(), encode(new Head(request.knowledgeCut(), event, revision, proof, work.calendarRecordedAt())), window);
+    }
+
+    private boolean advances(Head past, Intent work, Map<String, Evidence> proof) {
+        if (past.knownAt().isAfter(work.request().knowledgeCut())) return false;
+        if (past.calendarRecordedAt() != null) {
+            if (work.calendarRecordedAt() == null || work.calendarRecordedAt().isBefore(past.calendarRecordedAt())) return false;
+            if (work.calendarRecordedAt().isAfter(past.calendarRecordedAt())) return true;
+        }
+        return advances(past.evidence(), proof);
     }
 
     static boolean advances(Map<String, Evidence> previous, Map<String, Evidence> next) {
@@ -119,12 +138,15 @@ final class VolatilityCutWork extends ContextualProcessor<String, byte[], String
 
     private static Map<String, Evidence> evidence(Intent work) {
         var request = work.request();
+        if (request.basis() == PointInTimeVolatility.Basis.SUCCESSIVE_TRADING_SESSIONS
+                && (work.calendarEvidence().size() < request.expected().size() || work.calendarEvidence().size() > 64
+                    || work.calendarRecordedAt() == null || work.calendarRecordedAt().isAfter(request.knowledgeCut()))) return null;
         if (request.expected().size() > 32 || work.candles().size() + work.disputes().size() > 32) return null;
         var slots = new java.util.HashMap<Instant, Instant>();
         for (var slot : request.expected()) slots.put(slot.start(), slot.end());
         var proof = new java.util.TreeMap<String, Evidence>();
         for (var dispute : work.disputes().entrySet()) {
-            if (!slots.containsKey(dispute.getKey()) || dispute.getValue() < 0) return null;
+            if (!slots.containsKey(dispute.getKey()) || dispute.getValue() < -1) return null;
             proof.put(dispute.getKey().toString(), new Evidence(dispute.getValue(), null, true));
         }
         for (var o : work.candles()) {

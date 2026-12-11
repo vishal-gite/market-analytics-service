@@ -27,11 +27,12 @@ final class MbdcObservationDecoder {
             "marketdata.candles.1m", "CANDLE_ONE_MINUTE",
             "marketdata.candles.5m", "CANDLE_FIVE_MINUTE",
             "marketdata.candles.15m", "CANDLE_FIFTEEN_MINUTE",
-            "marketdata.candles.corrected", "CANDLE_CORRECTED"
+            "marketdata.candles.corrected", "CANDLE_CORRECTED",
+            "marketdata.candles.htf", "CANDLE_HIGHER_TIMEFRAME"
     );
     private static final Map<String, String> FRAMES = Map.of(
             "CANDLE_ONE_MINUTE", "ONE_MINUTE", "CANDLE_FIVE_MINUTE", "FIVE_MINUTE",
-            "CANDLE_FIFTEEN_MINUTE", "FIFTEEN_MINUTE"
+            "CANDLE_FIFTEEN_MINUTE", "FIFTEEN_MINUTE", "CANDLE_HIGHER_TIMEFRAME", "ONE_DAY"
     );
     private final ObjectMapper json;
     private final ReferenceSnapshot references;
@@ -181,6 +182,63 @@ final class MbdcObservationDecoder {
         }
     }
 
+    List<CanonicalObservation> recover(CandleEvidenceControl.Result result) {
+        var q = result.job().request();
+        var known = result.acquiredAt();
+        var revisions = result.evidence();
+        require(known != null && !known.isBefore(q.knownBy()) && revisions != null && revisions.isArray()
+                && revisions.size() <= 32);
+        var binding = references.resolve(q.canonicalInstrumentId(), q.provider().toLowerCase(java.util.Locale.ROOT),
+                q.instrumentToken(), q.bucketStart(), q.bucketEnd().minusNanos(1), known);
+        require(binding.reason() == Reason.ACCEPTED);
+        var recovered = new ArrayList<CanonicalObservation>();
+        long sequence = Math.max(1, q.firstSequence());
+        for (var row : revisions) {
+            var payload = row.path("payload");
+            var recorded = requiredTime(row, "recordedAt");
+            var published = time(row, "publishedAt");
+            var old = candle(payload.path("originalCandle"), q.instrumentToken());
+            var next = candle(payload.path("correctedCandle"), q.instrumentToken());
+            var applied = requiredTime(payload, "appliedAt");
+            var id = uuid(requiredText(payload, "correctionId"));
+            require(sequence <= q.lastSequence() && integer(payload, "correctionSequence", true) == sequence
+                    && q.provider().equals(requiredText(payload, "recoveryProvider"))
+                    && q.canonicalInstrumentId().equals(uuid(requiredText(payload, "recoveryCanonicalId")))
+                    && !recorded.isAfter(q.knownBy()) && !applied.isAfter(q.knownBy())
+                    && !applied.isBefore(q.bucketEnd()) && (published == null || !published.isAfter(known))
+                    && recoveryBar(q, old, applied, binding.binding(), known)
+                    && recoveryBar(q, next, applied, binding.binding(), known)
+                    && (sequence < q.lastSequence() || q.anchorCorrectionId().equals(id)));
+            if (q.firstSequence() == 0 && sequence == 1) {
+                recovered.add(recoveredObservation(q, binding, known, null, CutIdentity.id("outbox-original", id), old));
+            }
+            recovered.add(recoveredObservation(q, binding, known, published, id,
+                    new Correction(id, (int) sequence, applied, requiredText(payload, "reason"), old, next)));
+            sequence++;
+        }
+        require(sequence == (long) q.lastSequence() + 1);
+        return List.copyOf(recovered);
+    }
+
+    private boolean recoveryBar(CandleEvidenceControl.Request q, Candle bar, Instant recorded,
+                                Binding binding, Instant known) {
+        return bar.bucketStartTime().equals(q.bucketStart()) && bar.bucketEndTime().equals(q.bucketEnd())
+                && bar.timeFrame().equals(q.timeFrame()) && bar.isClosed() && !bar.isSynthetic()
+                && validCandleClock(bar, recorded, known) && validCandleDuration(bar, binding, known);
+    }
+
+    private CanonicalObservation recoveredObservation(CandleEvidenceControl.Request q, ReferenceSnapshot.Resolution binding,
+                                                       Instant known, Instant published, UUID sourceId, Body body) {
+        var type = body instanceof Candle ? "OUTBOX_BEFORE_IMAGE" : "CANDLE_CORRECTED";
+        var source = new Source("mbdc-candle-correction-evidence", -1, -1, q.canonicalInstrumentId().toString(),
+                sourceId, type, 1, q.instrumentToken(), null, null, null);
+        var clocks = new Clocks(q.bucketEnd(), null, null, null, null, published, null,
+                known, known, known, TimestampSource.MISSING);
+        return new CanonicalObservation(1, CutIdentity.id("outbox-observation", q.canonicalInstrumentId(), sourceId),
+                source, binding.binding(), clocks, new Quality(true, Reason.ACCEPTED, false, references.generation(),
+                false, binding.expiresAt()), body);
+    }
+
     private Result reject(Input input, byte[] value, UUID eventId, Integer schema, Reason reason) {
         return new Result(null, new Disposition(1, input.topic(), input.partition(), input.offset(), eventId,
                 schema, reason, reason == Reason.MISSING_REFERENCE, digest(value), references.generation()));
@@ -309,6 +367,8 @@ final class MbdcObservationDecoder {
     private boolean validCandleDuration(Candle bar, Binding binding, Instant knownAt) {
         long seconds = Candle.nominalSeconds(bar.timeFrame());
         Instant start = bar.bucketStartTime();
+        if ("ONE_DAY".equals(bar.timeFrame())) return bar.bucketEndTime().isBefore(start.plusSeconds(seconds))
+                && references.closesSession(binding, start, bar.bucketEndTime(), knownAt);
         if (seconds == 0 || start.getNano() != 0 || Math.floorMod(start.getEpochSecond(), seconds) != 0) return false;
         Instant nominalEnd = start.plusSeconds(seconds);
         return nominalEnd.equals(bar.bucketEndTime()) || (bar.bucketEndTime().isBefore(nominalEnd)

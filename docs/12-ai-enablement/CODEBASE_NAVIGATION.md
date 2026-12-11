@@ -1,5 +1,7 @@
 # Codebase navigation
 
+Use `CandleEvidenceControl` and `ShadowTopology.ShardOwner` for correction and daily session evidence. `VolatilityCutWork` owns immutable output and preserves the verified slot and candle lineage. See the [temporal evidence contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#candle-recovery-and-daily-session-evidence).
+
 For R2C revisions follow ChainCut.RevisionAuthority, ChainCutCoordinator, ShadowChainProjection, and the V16 scope registry. The current view excludes scopes that lack active deployment authority. Historical and consumer-observed-prefix queries have separate guarantees.
 
 For reference-driven eligibility, follow `ShadowReferenceRefresh`, `CausalCutControl.Admission`, V14 and the V15 live term read. Reference refresh can withhold current eligibility before a replacement is published. The reference withdrawal event and the original immutable contract serve separate consumer purposes. See the [managed reference contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#managed-reference-eligibility-and-withdrawal).

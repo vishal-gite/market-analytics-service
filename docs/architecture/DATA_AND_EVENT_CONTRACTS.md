@@ -1,5 +1,11 @@
 # Data and event contracts
 
+## Candle recovery and daily session evidence
+
+An eligible candle correction with a missing predecessor remains in the shard's changelogged buffer. With candle evidence enabled, the same task transaction publishes a bounded job to the private epoch's `candle-evidence` topic. The read-committed HTTP worker sends the result to the owning shard partition before acknowledging its job. The shard verifies canonical ID, provider, exact bucket, anchor correction ID, sequence and every before image before applying the recovered prefix. Sequence zero can use correction one's stored before image. Outbox evidence carries no inferred original Kafka coordinate or historical knowledge timestamp. Current affected shadow windows with an unresolved slot withhold calculations. Older immutable revisions retain their original knowledge cut.
+
+A daily policy uses `ONE_DAY`, explicit configured annualization, and MBDC's verified session evidence. The control request runs on a daily candle or correction. QFAE checks every intervening calendar date and exact trading slot, including special and shortened sessions. It selects an eligible provider-qualified candle for each slot. Missing coverage remains unavailable. Daily output contains immutable calendar evidence IDs and candle revision evidence. The existing higher-timeframe source's `ONE_DAY` records must carry exact session boundaries. The legacy historical range endpoint alone cannot establish revisioned daily lineage.
+
 ## Certified analytical correction and current epoch
 
 A private certified command can carry a RevisionAuthority with a predecessor chain event ID, a SHA-256 digest of independently verified dependency evidence, its earliest knowledge instant and a REPLACE or WITHDRAW action. Only a separately authorized writer to the certified input may assert internal correction authority. Ordinary request and admission topics reject the statement. Broker source fencing is independently required. The cut worker validates that the referenced event is the current retained head for the same market cut, scope and policy. A conflicting or stale predecessor cannot select a branch, and ordinary same-market refresh cannot reactivate an authoritative withdrawal.
