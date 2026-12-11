@@ -16,6 +16,10 @@ Compatible published producer revision `a7f5380f9b12198c478832cc3dfe7bd8703013e2
 | R2C-12, 13 | Semantic identity and point-in-time checks extend the existing isolated transaction, restoration and source fencing fixtures. The verified-empty input check preserves committed positions and strict no-reset recovery. Comprehensive failure and historical replay qualification remain open. |
 | R2C-14, 15 | Running application acceptance generated automatic CE/PE and chain revisions from controlled MBDC-serialized spot, futures and option inputs. A validated MBDC rate revision generated two durable withdrawals and automatic successor valuations in PostgreSQL. Full historical predecessor, IV replacement, and operational recovery coverage remain open. |
 
+The final isolated recovery resumed the same application group after a hard interruption. It initialized ten attested, previously unused input partitions at zero, preserved six previously committed positions without regression and produced sixteen eligible chain revisions after restoration. The integrated term query returned two coherent slices from the exact-ATM fixture.
+
+Final application and database regression executed 179 QFAE tests with five skipped, 926 MBDC main tests with one skipped, and 101 MBDC Flink tests. The separate ingress smoke reported 231.7 committed source-input equivalents per second and 6.69 seconds p99 visibility. Sustained capacity and full-pipeline throughput remain unqualified.
+
 See the [certified correction contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#certified-analytical-correction-and-current-epoch).
 
 ## Prompt 10.1-R2B managed reference remediation
