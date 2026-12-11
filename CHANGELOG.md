@@ -1,5 +1,13 @@
 # Changelog
 
+## Managed reference authority
+
+- Repair PostgreSQL lease acknowledgement and retry timestamp bindings.
+- Add opt-in authenticated MBDC specification, rate and expiry-session checks, with immutable local evidence and bounded scoped scheduling.
+- Fence current chain and contract eligibility on verified reference leases. Persist reference withdrawals before publishing lifecycle notices.
+- Withhold realized-volatility estimates on a source-shaped contradictory late-tick predecessor and isolate live IV history by verified reference evidence.
+- Add a live exact-cut term structure over eligible projected expiries.
+
 ## Candle revision authority and live contract expiry
 
 - Validate and retain sequenced candle corrections, publish equal-coverage realized-volatility replacements, and withhold statistics on contradictory authority.

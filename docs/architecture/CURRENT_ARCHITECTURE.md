@@ -1,5 +1,22 @@
 # Current Service 2 architecture
 
+## Managed reference control and eligibility
+
+```mermaid
+flowchart LR
+    A["MBDC authenticated specification, rate and calendar reads"] --> B["QFAE reference refresh scheduler"]
+    B --> C["PostgreSQL reference evidence, current lease and withdrawal"]
+    C --> D["Bounded requests on existing cut admission topic"]
+    D --> E["Causal attestor and Streams chain worker"]
+    E --> F["Atomic Kafka chain and contract output"]
+    F --> G["Immutable PostgreSQL projection"]
+    C --> H["Current eligibility and term structure"]
+    G --> H
+    C --> I["Retryable Kafka reference withdrawal notice"]
+```
+
+The reference path applies to opted-in configured cohorts. Market triggers retain their normal Kafka scheduling. The MBDC REST reads supply present-day recorded evidence and do not establish historical calendar completeness or broker quote retractions.
+
 ## Scoped candle correction flow
 
 ```mermaid

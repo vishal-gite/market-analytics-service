@@ -106,7 +106,7 @@ class ShadowKafkaRuntimeTest {
                         assertThat(processed).hasSize(3);
                     });
                     var cut = new ChainCut(plan.epoch(), SPOT, "NSE", "TEST", expiry, NOW, NOW, NOW.plusSeconds(20),
-                            "test", new ChainCut.Carry(0, 0, "fixture-rates", "fixture-yield", START,
+                            "test", new ChainCut.Carry(0, 0, "mbdc:fixture-rates", "fixture-yield", START,
                             NOW.plusSeconds(60), START));
                     var destination = new TopicPartition(cutTopics.observations(), 0);
                     reader.assign(List.of(destination));
@@ -212,8 +212,9 @@ class ShadowKafkaRuntimeTest {
         var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(url + "?currentSchema=" + schema, "postgres", "");
         var jdbc = new org.springframework.jdbc.core.JdbcTemplate(source);
         for (String name : List.of("V7__shadow_chain_observations.sql", "V8__shadow_chain_supersession.sql",
+                "V9__shadow_chain_revision_views.sql",
                 "V10__shadow_chain_as_of_reads.sql", "V12__immutable_shadow_contract_observations.sql",
-                "V13__shadow_current_contract_expiry.sql")) {
+                "V13__shadow_current_contract_expiry.sql", "V14__shadow_reference_authority.sql")) {
             jdbc.execute(java.nio.file.Files.readString(Path.of("src/main/resources/db/migration", name)));
         }
         var transactions = new org.springframework.jdbc.datasource.DataSourceTransactionManager(source);
@@ -244,6 +245,25 @@ class ShadowKafkaRuntimeTest {
                 assertThat(jdbc.queryForObject(status, String.class, topics.observations() + "|" + cut.scope(),
                         chain.calculationConfigHash(), CALL, cut.expiry().getEpochSecond(), cut.expiry().getNano(),
                         cut.expiry().getEpochSecond(), cut.expiry().getNano())).isEqualTo("EXPIRED");
+                String scope = topics.observations() + "|" + cut.scope();
+                jdbc.update("""
+                        INSERT INTO shadow_reference_evidence(scope, evidence_id, content_id, acquired_at, evidence)
+                        VALUES (?, 'fixture-rates', 'fixture', now(), '{}'::jsonb)
+                        """, scope);
+                jdbc.update("""
+                        INSERT INTO shadow_reference_head(scope, evidence_id, status, valid_until)
+                        VALUES (?, 'fixture-rates', 'AVAILABLE', now() + interval '1 minute')
+                        """, scope);
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_chain_latest_eligible", Integer.class)).isEqualTo(1);
+                jdbc.update("""
+                        UPDATE shadow_reference_head SET evidence_id = NULL, valid_until = NULL,
+                            status = 'REFERENCE_UNAVAILABLE' WHERE scope = ?
+                        """, scope);
+                assertThat(jdbc.queryForObject(status, String.class, scope, chain.calculationConfigHash(), CALL,
+                        beforeExpiry.getEpochSecond(), beforeExpiry.getNano(), beforeExpiry.getEpochSecond(),
+                        beforeExpiry.getNano())).isEqualTo("REFERENCE_UNAVAILABLE_OR_SUPERSEDED");
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_chain_latest_eligible", Integer.class)).isZero();
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_contract_observation", Integer.class)).isEqualTo(4);
                 contractListener.stop();
                 contractListener.start();
                 await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->

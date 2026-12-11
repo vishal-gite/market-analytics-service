@@ -1,5 +1,11 @@
 # Existing configuration and verification
 
+## Managed reference refresh
+
+Enable `qfae.shadow.reference-refresh-enabled` only with enabled shadow chain and causal processing and migrations V14 and V15 applied. Provision a fresh shadow epoch. Configure the existing MBDC service URL and service API token, an explicit `qfae.shadow.reference-rate-series`, `reference-max-rate-age` (default PT168H), `reference-lease` (default PT2M), and `reference-refresh-ms` (default 15000). Configure a lease long enough to refresh all eligible cohorts under observed HTTP latencies. The opt-in accepts at most 32 scopes and validates up to 128 active option specifications per scope. From the supported NSE derivative segments, the expiry must match the recorded session close. The rate requires a validated continuously compounded INR annual quote in decimal or percent units. Rates under another convention require an approved conversion before use. Dividend yield remains the explicitly configured assumption.
+
+Monitor `qfae.shadow.reference.refresh`, the lease, pending withdrawal age and projection lag. Withdrawal rows are required history and must remain available for retry. A stale or closed reference lease withholds current eligibility during broker or projection failure. Mutable current reference evidence cannot establish historical exchange facts or availability during an outage.
+
 ## Candle revision and expiry rollout
 
 Use a fresh, explicitly provisioned shadow epoch for the changed candle admission and volatility head state. Do not reuse a prior epoch's changelog or authorize production publication from this change. The existing candle-retention window also bounds pending correction buckets, with a fixed maximum of 32 pending observations per bucket. Monitor the bounded `qfae.shadow.outcomes` dispositions `DEFERRED_CORRECTION`, `CORRECTION_BUFFER_FULL`, `UNVERIFIED_CORRECTION_PREDECESSOR` and `OUTSIDE_RETENTION`. Gaps that cannot be resolved in retained state require replay from a verified predecessor or operator reconciliation.

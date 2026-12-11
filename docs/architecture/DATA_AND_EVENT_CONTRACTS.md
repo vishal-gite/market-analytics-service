@@ -1,5 +1,13 @@
 # Data and event contracts
 
+## Managed reference eligibility and withdrawal
+
+For opt-in automatic NSE derivatives cohorts, QFAE acquires the recorded MBDC option specifications, a validated INR rate with explicitly continuous compounding, and the expiry session. A lot, tick, token or session mismatch with the pinned cohort withholds eligibility. QFAE records observed upstream timestamps separately from its local acquisition boundary in V14. The live point-in-time cutoff must be at or after the local acquisition. This is evidence of QFAE acquisition, while exact consumer receipt remains unknown.
+
+Reference evidence changes revoke the earlier scope-specific reference ID. The current SQL chain and contract reads check the active lease and rate reference. A durable PostgreSQL withdrawal row precedes its Kafka lifecycle notice. The notice has stage `reference`, disposition `WITHDRAWN`, a Kafka key equal to the projected scope, and request ID `mbdc:<evidence-id>`. Reasons include `REFERENCE_SUPERSEDED`, `REFERENCE_UNAVAILABLE` and `EXPIRED`. Deduplicate by scope and reference ID. Match that ID to the event carry rate reference. A downstream current consumer must also apply the exact expiry carried in each contract payload. The original projection records, as-of selection and observed-prefix evidence are preserved.
+
+V15 assembles current exact-cut term structure only when every requested expiry has the same underlying, venue, observed spot, generation, policy, yield convention and cuts. It uses each expiry's own referenced rate and excludes expired, unverified and unavailable slices. Existing historical V11 reads retain their compatibility rules.
+
 ## Candle correction authority and current contract eligibility
 
 Recurring normalized quote observations have no upstream retraction or correction operation. A candle correction can revise its own realized-volatility windows when the decoder verifies its bucket, provider and canonical mapping, and the shard matches its before image to the retained predecessor of the next sequence. A sequence gap waits in a journaled, per-bucket buffer of at most 32 observations. The shard emits an explicit overflow disposition. Once the gap resolves, the shard applies the verified candidates in sequence using a knowledge cut at reevaluation. Identical candidates deduplicate. Incompatible equal-sequence revisions withhold affected statistics and publish a conflicting volatility successor.

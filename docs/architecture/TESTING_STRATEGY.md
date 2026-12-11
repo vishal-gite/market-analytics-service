@@ -1,5 +1,9 @@
 # Testing and operational acceptance
 
+## Managed reference regression
+
+`ShadowReferenceRefreshTest` covers units, source revision ordering and same-authority conflict. The isolated test exercises authenticated REST-shaped input, persisted reference authority, an actual Kafka admission request, controlled rate revision, withdrawal, and reference outage. Separate Kafka/SQL coverage verifies that withdrawing the reference withholds current eligibility while immutable records remain. `ShadowChainProjectionPostgresTest` verifies same-cut cross-expiry assembly with maturity-specific rate references and withholds an invalidated slice. The legacy PostgreSQL opt-ins run the trigger fixture in isolated schemas and exercise real outbox failure/retry and acknowledgement fencing.
+
 ## Authoritative candle regression
 
 `ShadowFoundationTest` exercises source-shaped late-candle events, a missing or inconsistent predecessor, equal-coverage replacement, duplicate and stale dispositions, and a conflicting result that omits variance. `LiveIvHistoryTest` covers policy isolation and rejection of different contents under the same valuation identity. The opt-in `ShadowKafkaRuntimeTest` exercises committed correction sequence restoration and chain/contract transaction abort. Its isolated PostgreSQL run checks immutable revisions and expiry eligibility immediately before and at the exact boundary. Enable them with the existing Kafka and projection opt-ins. These cases do not establish broker quote retraction or production performance.

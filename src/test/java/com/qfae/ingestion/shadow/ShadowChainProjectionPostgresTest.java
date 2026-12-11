@@ -31,6 +31,9 @@ class ShadowChainProjectionPostgresTest {
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V10__shadow_chain_as_of_reads.sql")));
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V11__shadow_exact_cut_term_structure.sql")));
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V12__immutable_shadow_contract_observations.sql")));
+            jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V13__shadow_current_contract_expiry.sql")));
+            jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V14__shadow_reference_authority.sql")));
+            jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration/V15__shadow_current_term_structure.sql")));
             var transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
             var topic = "qfae-shadow-fixture.v1.epoch.v2-chain";
             var instrument = new UUID(0, 1);
@@ -145,7 +148,8 @@ class ShadowChainProjectionPostgresTest {
             var event = (com.fasterxml.jackson.databind.node.ObjectNode) ShadowFoundationTest.JSON.readTree(
                     envelope(id, instrument, maturity, cut, cut.plusSeconds(10)));
             event.put("eligibleForPointInTime", true).put("referenceSnapshotId", "generation").put("formulaVersion", "fixture")
-                    .put("topologyEpoch", "epoch").putObject("carryEvidence").put("rateRef", "fixture-rate");
+                    .put("topologyEpoch", "epoch").putObject("carryEvidence")
+                    .put("rateRef", "fixture-rate").put("yieldRef", "fixture-yield").put("yield", 0);
             var payload = (com.fasterxml.jackson.databind.node.ObjectNode) event.get("payload");
             payload.putObject("spotContext").put("observationId", "shared-spot");
             payload.putObject("localAtm").put("volatility", java.math.BigDecimal.valueOf(20 + i * 5, 2))
@@ -161,6 +165,14 @@ class ShadowChainProjectionPostgresTest {
                         cut.getEpochSecond(), cut.getNano()));
         assertTrue(jdbc.queryForList(query, java.math.BigDecimal.class, scopes, "fixture-config", cut.getEpochSecond(), cut.getNano(),
                 cut.plusSeconds(1).getEpochSecond(), cut.getNano()).isEmpty());
+        jdbc.update("UPDATE shadow_chain_observation SET payload = jsonb_set(payload, '{carryEvidence,rateRef}', '\"other-tenor\"') WHERE event_id = ?",
+                new UUID(3, 3));
+        String live = "SELECT adjacent_iv_difference FROM shadow_current_exact_cut_term_structure(?, ?, ?, ?, ?, ?)";
+        assertEquals(3, jdbc.queryForList(live, java.math.BigDecimal.class, scopes, "fixture-config", cut.getEpochSecond(),
+                cut.getNano(), cut.getEpochSecond(), cut.getNano()).size());
+        jdbc.update("INSERT INTO shadow_reference_head(scope, status) VALUES (?, 'REFERENCE_UNAVAILABLE')", scopes[2]);
+        assertTrue(jdbc.queryForList(live, java.math.BigDecimal.class, scopes, "fixture-config", cut.getEpochSecond(),
+                cut.getNano(), cut.getEpochSecond(), cut.getNano()).isEmpty());
         jdbc.update("UPDATE shadow_chain_observation SET payload = jsonb_set(payload, '{referenceSnapshotId}', '\"other\"') WHERE event_id = ?",
                 new UUID(3, 3));
         assertTrue(jdbc.queryForList(query, java.math.BigDecimal.class, scopes, "fixture-config", cut.getEpochSecond(), cut.getNano(),

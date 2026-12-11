@@ -1,5 +1,22 @@
 # Execution tracker
 
+## Prompt 10.1-R2B managed reference remediation
+
+Starting revisions MBDC `c090ece2df5e97145259a3e35881950c0b14abdc` and QFAE `0f2c56cb52b3d927956ab661cd885882c6c65bc1`. The compatible, published MBDC regression revision is `d6d4048bffe0fe7ca4aff3ae6ac228c51397ec5f`.
+
+| Group | Remediation and remaining acceptance |
+| --- | --- |
+| A | MBDC orders archive claims after UPDATE and uses timezone-aware JDBC values. MBDC fixtures use relevant production migrations in dedicated schemas. QFAE fixes outbox lease binding and trigger fixture setup. MBDC full regression passed 924 of 925 with one context skip; the Flink module passed 101 of 101. |
+| B | Opt-in authenticated spec, rate and expiry-session acquisition with durable lease and immutable reference evidence. The configured scope remains pinned when upstream terms are incompatible. Automatic adoption of changed mappings, tick/lot and expiry, and complete revisioned calendars remain open. |
+| C and D | Managed reference authority drives scoped current eligibility independent of coverage. Reference-driven cut requests reuse causal admission and an SQL retry lease. Durable withdrawal intent remains during Kafka and projection delay. Generic non-reference supersession remains open. |
+| E | Recognizable MBDC late-tick evidence can invalidate a contradictory retained predecessor. Actual MBDC audit/outbox transaction is verified. Missing earlier predecessors still require externally coordinated recovery beyond retained state. |
+| F | Managed IV histories are split by verified reference ID. Old comparison payloads remain immutable. Revaluation of older samples and reconstruction of affected windows remain open. |
+| G and H | The expiry-session check applies to managed option cohorts. Automated authoritative daily predecessor integration remains open. Reference-triggered cuts share an exact cut with compatible siblings. V15 assembles eligible projected expiries with maturity-specific rates. The complete multi-expiry scenario has not been exercised on the live path. |
+| I | Exact expiry read and scoped withdrawals remain available. Managed scopes expire their lease and publish reference withdrawals. Cross-epoch activation and generic membership lifecycle remain open. |
+| J and K | Final QFAE verification passed 180 of 184 with four skips. Tests exercised real Kafka and PostgreSQL with authenticated synthetic upstream HTTP fixtures, including a failed withdrawal send followed by retry. Three independent numerical oracles matched their recorded outputs. See the [managed contracts](../architecture/DATA_AND_EVENT_CONTRACTS.md#managed-reference-eligibility-and-withdrawal). |
+
+The sustained 1,000 source-input/s gate remains unqualified. Reference and withdrawal paths operate on the private shadow topology.
+
 ## Prompt 10.1-R2A correction and revision integrity
 
 Starting revisions QFAE `0e73bf46e7d1c28b31e91e4cbd82f54f028437b8` and MBDC `2967335ea98ddf0c8d930185e7fb3c05bc1e16f3`. The compatible MBDC row-lock revision is `c090ece2df5e97145259a3e35881950c0b14abdc`. Scope and remaining limits are recorded in the [event contracts](../architecture/DATA_AND_EVENT_CONTRACTS.md#candle-correction-authority-and-current-contract-eligibility).

@@ -8,8 +8,10 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 
@@ -171,7 +173,7 @@ public class AnalyticsOutboxRepository {
                 WHERE event_id = :eventId AND status = 'PROCESSING' AND locked_at = :lockedAt
                 """, new MapSqlParameterSource()
                 .addValue("eventId", message.eventId())
-                .addValue("lockedAt", lockedAt));
+                .addValue("lockedAt", OffsetDateTime.ofInstant(lockedAt, ZoneOffset.UTC)));
         return updated == 1;
     }
 
@@ -183,10 +185,10 @@ public class AnalyticsOutboxRepository {
                 SET status = 'PENDING', available_at = :availableAt, locked_at = NULL, last_error = :error
                 WHERE event_id = :eventId AND status = 'PROCESSING' AND locked_at = :lockedAt
                 """, new MapSqlParameterSource()
-                .addValue("availableAt", Instant.now().plus(Duration.ofMillis(retryMillis)))
+                .addValue("availableAt", OffsetDateTime.now(ZoneOffset.UTC).plus(retryMillis, ChronoUnit.MILLIS))
                 .addValue("error", failure.toString())
                 .addValue("eventId", message.eventId())
-                .addValue("lockedAt", lockedAt));
+                .addValue("lockedAt", OffsetDateTime.ofInstant(lockedAt, ZoneOffset.UTC)));
         return updated == 1;
     }
 

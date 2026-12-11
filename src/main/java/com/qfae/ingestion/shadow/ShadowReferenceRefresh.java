@@ -1,0 +1,453 @@
+package com.qfae.ingestion.shadow;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestClient;
+
+/** Reference acquisition and corrective requests run on the control plane. */
+@Component
+@DependsOnDatabaseInitialization
+@ConditionalOnProperty(prefix = "qfae.shadow", name = {"enabled", "chain-cuts-enabled", "chain-causal-enabled",
+        "reference-refresh-enabled"}, havingValue = "true")
+final class ShadowReferenceRefresh implements AutoCloseable {
+    private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
+    private final Clock clock = Clock.systemUTC();
+    private final ShadowRuntime runtime;
+    private final RestClient http;
+    private final ObjectMapper json;
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate transactions;
+    private final MeterRegistry metrics;
+    private final KafkaProducer<String, byte[]> producer;
+    private final ThreadPoolTaskScheduler scheduler;
+    private final ShadowTopology.CutTopics topics;
+    private final ShadowConfiguration.Deployment deployment;
+    private final Duration lease;
+    private final Duration maxRateAge;
+    private final String rateSeries;
+    private final List<ChainCut.Automatic> scopes;
+    private int cursor;
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record Rate(String seriesId, String currency, String sourceOrganization, String sourceSeriesId, String sourceLineage,
+                Instant publicationTimestamp, String sourceReference, LocalDate observationDate, LocalDate effectiveDate,
+                Instant availabilityTimestamp, BigDecimal observedRate, String rateUnits, String quotingConvention,
+                String validationStatus, int revision) {
+        double continuous(Instant boundary, String expectedSeries, Duration maxAge) {
+            if (!expectedSeries.equals(seriesId) || !"INR".equals(currency) || !"VALID".equals(validationStatus)
+                    || sourceOrganization == null || sourceOrganization.isBlank() || revision < 1 || observedRate == null
+                    || observationDate == null || effectiveDate == null || rateUnits == null
+                    || availabilityTimestamp == null || availabilityTimestamp.isAfter(boundary)
+                    || !boundary.isBefore(availabilityTimestamp.plus(maxAge))
+                    || effectiveDate.isAfter(boundary.atZone(MARKET_ZONE).toLocalDate())
+                    || !"CONTINUOUSLY_COMPOUNDED".equals(quotingConvention)) {
+                throw new IllegalArgumentException("Rate unavailable under the configured pricing convention");
+            }
+            double rate = switch (rateUnits) {
+                case "DECIMAL_PER_ANNUM" -> observedRate.doubleValue();
+                case "PERCENT_PER_ANNUM" -> observedRate.movePointLeft(2).doubleValue();
+                default -> throw new IllegalArgumentException("Unsupported rate units");
+            };
+            if (!Double.isFinite(rate)) throw new IllegalArgumentException("Nonfinite rate");
+            return rate;
+        }
+    }
+
+    record Evidence(Rate rate, List<JsonNode> specifications, JsonNode expirySession, ChainCut.Carry assumption) {}
+    record Head(String id, String content, Instant checkedAt, Instant acquiredAt, Instant validUntil,
+                String document, Instant requestedAt) {}
+    private record Withdrawal(String scope, String id, String reason, Instant knownAt) {}
+
+    ShadowReferenceRefresh(ShadowRuntime runtime, ObjectMapper json, JdbcTemplate jdbc, MeterRegistry metrics,
+            @Value("${qfae.upstream.market-data-service.base-url:http://localhost:8080}") String url,
+            @Value("${qfae.upstream.market-data-service.api-token:}") String token,
+            @Value("${qfae.shadow.reference-rate-series:}") String rateSeries,
+            @Value("${qfae.shadow.reference-lease:PT2M}") Duration lease,
+            @Value("${qfae.shadow.reference-refresh-ms:15000}") long refreshMillis,
+            @Value("${qfae.shadow.reference-max-rate-age:PT168H}") Duration maxRateAge) {
+        if (token.isBlank() || !rateSeries.matches("[A-Za-z0-9_-]{1,80}")
+                || lease.compareTo(Duration.ofSeconds(10)) < 0 || lease.compareTo(Duration.ofHours(1)) > 0
+                || maxRateAge.isNegative() || maxRateAge.isZero() || maxRateAge.compareTo(Duration.ofDays(30)) > 0) {
+            throw new IllegalArgumentException("Invalid shadow reference refresh policy");
+        }
+        this.json = ShadowConfiguration.codec(json);
+        this.runtime = runtime;
+        this.jdbc = jdbc;
+        this.metrics = metrics;
+        this.lease = lease;
+        this.maxRateAge = maxRateAge;
+        this.rateSeries = rateSeries;
+        this.transactions = new TransactionTemplate(new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource())));
+        var settings = runtime.settings();
+        deployment = Objects.requireNonNull(runtime.deployment());
+        scopes = deployment.autoCuts() == null ? List.of() : List.copyOf(deployment.autoCuts());
+        if (scopes.isEmpty() || scopes.size() > 32 || scopes.stream().map(ShadowReferenceRefresh::scopeName).distinct().count() != scopes.size()
+                || refreshMillis < 1_000
+                || refreshMillis > (lease.toMillis() - 5000) / scopes.size()) {
+            throw new IllegalArgumentException("Reference refresh requires a bounded schedule within its lease");
+        }
+        topics = ShadowTopology.CutTopics.from(settings.namespace(), deployment.epoch());
+        for (var scope : scopes) {
+            jdbc.update("INSERT INTO shadow_reference_head(scope, status) VALUES (?, 'AWAITING_REFERENCE') ON CONFLICT DO NOTHING",
+                    key(scopeName(scope)));
+        }
+        var factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(1500);
+        factory.setReadTimeout(2500);
+        http = RestClient.builder().baseUrl(url).requestFactory(factory)
+                .defaultHeaders(headers -> headers.setBearerAuth(token.trim())).build();
+        producer = new KafkaProducer<>(Map.of("bootstrap.servers", settings.bootstrapServers(), "acks", "all",
+                "enable.idempotence", true, "max.block.ms", 3000, "request.timeout.ms", 2500, "delivery.timeout.ms", 4000),
+                new StringSerializer(), new ByteArraySerializer());
+        scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setThreadNamePrefix("qfae-shadow-reference-");
+        scheduler.setErrorHandler(error -> metrics.counter("qfae.shadow.reference.refresh", "result", "failed").increment());
+        scheduler.initialize();
+        scheduler.scheduleWithFixedDelay(this::refreshWhileRunning, clock.instant().plusMillis(refreshMillis),
+                Duration.ofMillis(refreshMillis));
+    }
+
+    private void refreshWhileRunning() {
+        if (runtime.isRunning()) refresh();
+    }
+
+    void refresh() {
+        try {
+            refreshScope();
+        } finally {
+            publishWithdrawal();
+        }
+    }
+
+    private void refreshScope() {
+        var scope = scopes.get(cursor);
+        cursor = (cursor + 1) % scopes.size();
+        Instant started = clock.instant();
+        String key = key(scopeName(scope));
+        if (!started.isBefore(scope.expiry())) {
+            update(key, started, scope.expiry(), null);
+            return;
+        }
+        Evidence fetched;
+        try {
+            fetched = acquire(scope, started);
+        } catch (RuntimeException | IOException unavailable) {
+            update(key, started, scope.expiry(), null);
+            metrics.counter("qfae.shadow.reference.refresh", "result", "unavailable").increment();
+            return;
+        }
+        var head = update(key, started, scope.expiry(), fetched);
+        if (head == null || head.id() == null) return;
+        metrics.counter("qfae.shadow.reference.refresh", "result", "available").increment();
+        Instant now = clock.instant();
+        if (!now.isBefore(head.validUntil()) || !now.isBefore(scope.expiry())) return;
+        try {
+            var cut = bind(scope.at(deployment.epoch(), deployment.references().generation(), now), head);
+            if (cut == null || !claimRequest(key, head, now)) return;
+            sendCoordinated(cut, scope, now);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception failed) {
+            metrics.counter("qfae.shadow.reference.refresh", "result", "request_retry").increment();
+        }
+    }
+
+    private void sendCoordinated(ChainCut primary, ChainCut.Automatic changed, Instant cutTime) throws Exception {
+        var cohort = scopes.stream().filter(scope -> sameCohort(changed, scope)).toList();
+        var cuts = new ArrayList<ChainCut>();
+        cuts.add(primary);
+        if (cohort.size() >= 2 && cohort.size() <= 16) {
+            for (var sibling : cohort) {
+                if (sibling.expiry().equals(changed.expiry()) || !cutTime.isBefore(sibling.expiry())) continue;
+                var reference = read(key(scopeName(sibling)), false);
+                if (reference == null || !sibling.carry().knownAndStarted(cutTime, cutTime)) continue;
+                var cut = bind(sibling.at(deployment.epoch(), deployment.references().generation(), cutTime), reference);
+                if (cut != null) cuts.add(cut);
+            }
+        }
+        var pending = new ArrayList<java.util.concurrent.Future<org.apache.kafka.clients.producer.RecordMetadata>>();
+        for (var cut : cuts) {
+            pending.add(producer.send(new ProducerRecord<>(topics.admissions(), cut.scope(), json.writeValueAsBytes(cut))));
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        for (var ack : pending) ack.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+    }
+
+    static boolean sameCohort(ChainCut.Automatic left, ChainCut.Automatic right) {
+        return left.underlying().equals(right.underlying()) && left.exchange().equals(right.exchange())
+                && left.segment().equals(right.segment()) && left.cadenceSeconds() == right.cadenceSeconds();
+    }
+
+    private void publishWithdrawal() {
+        var pending = jdbc.query("""
+                WITH selected AS (
+                    SELECT scope, evidence_id FROM shadow_reference_withdrawal
+                    WHERE published_at IS NULL AND retry_at <= statement_timestamp()
+                    ORDER BY retry_at, scope, evidence_id LIMIT 1 FOR UPDATE SKIP LOCKED
+                )
+                UPDATE shadow_reference_withdrawal w SET retry_at = statement_timestamp() + interval '30 seconds'
+                FROM selected s WHERE w.scope = s.scope AND w.evidence_id = s.evidence_id
+                RETURNING w.scope, w.evidence_id, w.reason, w.known_at
+                """, (rs, row) -> new Withdrawal(rs.getString(1), rs.getString(2), rs.getString(3), instant(rs, 4)));
+        if (pending.isEmpty()) return;
+        var renewal = pending.getFirst();
+        try {
+            var output = new ShadowTopology.CutLifecycle("mbdc:" + renewal.id(), "reference", "WITHDRAWN",
+                    renewal.reason(), null);
+            producer.send(new ProducerRecord<>(topics.lifecycle(), null, renewal.knownAt().toEpochMilli(),
+                    renewal.scope(), json.writeValueAsBytes(output))).get(5, TimeUnit.SECONDS);
+            jdbc.update("""
+                    UPDATE shadow_reference_withdrawal SET published_at = clock_timestamp()
+                    WHERE scope = ? AND evidence_id = ? AND published_at IS NULL
+                    """, renewal.scope(), renewal.id());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception failed) {
+            metrics.counter("qfae.shadow.reference.refresh", "result", "withdrawal_retry").increment();
+        }
+    }
+
+    private boolean claimRequest(String scope, Head head, Instant now) {
+        if (head.requestedAt() != null && now.isBefore(head.requestedAt().plusSeconds(30))) return false;
+        return jdbc.update("""
+                UPDATE shadow_reference_head h SET requested_at = ?
+                WHERE h.scope = ? AND h.evidence_id = ? AND h.valid_until > ?
+                    AND (h.requested_at IS NULL OR h.requested_at <= ?)
+                    AND NOT EXISTS (SELECT 1 FROM shadow_chain_latest_eligible c
+                        WHERE c.scope = h.scope AND c.payload #>> '{carryEvidence,rateRef}' = 'mbdc:' || h.evidence_id)
+                """, sqlTime(now), scope, head.id(), sqlTime(now), sqlTime(now.minusSeconds(30))) == 1;
+    }
+
+    /** Called by the bounded admission listener, independently of Streams shard owners. */
+    ChainCut bind(ChainCut cut) {
+        var head = read(key(cut.scope()), false);
+        return head == null ? cut : bind(cut, head);
+    }
+
+    private ChainCut bind(ChainCut cut, Head head) {
+        if (head.id() == null || head.acquiredAt().isAfter(cut.knowledgeCut()) || !clock.instant().isBefore(head.validUntil())) return null;
+        try {
+            var evidence = json.readValue(head.document(), Evidence.class);
+            var assumption = evidence.assumption();
+            if (!assumption.appliesAt(cut.marketCut(), cut.knowledgeCut())) return null;
+            var rate = evidence.rate();
+            Instant effective = rate.effectiveDate().atStartOfDay(MARKET_ZONE).toInstant();
+            if (cut.marketCut().isBefore(effective)) return null;
+            var carry = new ChainCut.Carry(rate.continuous(cut.knowledgeCut(), rateSeries, maxRateAge), assumption.yield(),
+                    "mbdc:" + head.id(), assumption.yieldRef(), effective, head.validUntil(), head.acquiredAt());
+            return new ChainCut(cut.epoch(), cut.underlying(), cut.exchange(), cut.segment(), cut.expiry(), cut.marketCut(),
+                    cut.knowledgeCut(), cut.deadline(), cut.generation(), carry, cut.scenarios(), cut.quantityEvidence(), null);
+        } catch (IOException | IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    private Evidence acquire(ChainCut.Automatic scope, Instant boundary) throws IOException {
+        var rateDocument = get("/api/v1/reference-data/risk-free-rate/{id}?asOf={at}&maxAge={age}",
+                rateSeries, boundary, maxRateAge);
+        if (!"AVAILABLE".equals(rateDocument.path("availabilityStatus").asText())) throw new IllegalArgumentException("Stale rate");
+        var rate = json.treeToValue(rateDocument.path("observation"), Rate.class);
+        rate.continuous(boundary, rateSeries, maxRateAge);
+        var expiryDate = scope.expiry().atZone(MARKET_ZONE).toLocalDate();
+        if (!"NSE".equals(scope.exchange()) || !List.of("NFO", "FNO", "NSE_FNO").contains(scope.segment())) {
+            throw new IllegalArgumentException("No supported reference calendar for configured scope");
+        }
+        var expirySession = get("/api/v1/calendar/schedule/NSE_FNO?date={date}", expiryDate);
+        if (!expiryDate.toString().equals(expirySession.path("date").asText())
+                || !"NSE_FNO".equals(expirySession.path("segment").asText())
+                || !expirySession.path("isTradingDay").asBoolean()
+                || !scope.expiry().equals(expiryDate.atTime(LocalTime.parse(expirySession.path("tradingEnd").asText()))
+                        .atZone(MARKET_ZONE).toInstant())) {
+            throw new IllegalArgumentException("Reference calendar no longer supports the pinned expiry");
+        }
+        var expected = deployment.references().entries().stream()
+                .filter(entry -> entry.binding().product() == CanonicalObservation.Product.OPTION)
+                .filter(entry -> scope.underlying().equals(entry.binding().underlyingId())
+                        && scope.exchange().equals(entry.binding().exchange()) && scope.segment().equals(entry.binding().segment())
+                        && scope.expiry().equals(entry.expiresAt()) && !entry.knownAt().isAfter(boundary)
+                        && !entry.effectiveFrom().isAfter(boundary)
+                        && (entry.effectiveTo() == null || boundary.isBefore(entry.effectiveTo())))
+                .sorted(java.util.Comparator.comparing(e -> e.binding().canonicalId())).toList();
+        if (expected.isEmpty() || expected.size() > 128) throw new IllegalArgumentException("Unsupported reference cohort bounds");
+        var specs = new ArrayList<JsonNode>();
+        for (var entry : expected) {
+            if (!clock.instant().isBefore(boundary.plus(lease))) throw new IllegalArgumentException("Reference polling deadline");
+            var b = entry.binding();
+            var specification = get("/api/v1/reference-data/contract-specs/{id}?provider={provider}&observedAsOf={at}",
+                    b.canonicalId(), b.provider().toUpperCase(Locale.ROOT), boundary);
+            checkSpecification(specification, b, boundary);
+            specs.add(specification);
+        }
+        return new Evidence(rate, List.copyOf(specs), expirySession, scope.carry());
+    }
+
+    static void checkSpecification(JsonNode spec, CanonicalObservation.Binding b, Instant boundary) {
+        if (!b.canonicalId().toString().equals(spec.path("canonicalInstrumentId").asText())
+                || !b.provider().equalsIgnoreCase(spec.path("provider").asText())
+                || !Long.toString(b.providerToken()).equals(spec.path("providerInstrumentId").asText())
+                || !"ACTIVE".equals(spec.path("tradingStatus").asText())
+                || b.lotSize() == null || b.lotSize() != spec.path("lotSize").asInt()
+                || b.tickSize() == null || !spec.path("tickSize").isNumber()
+                || b.tickSize().compareTo(spec.path("tickSize").decimalValue()) != 0
+                || spec.path("recordVersion").asInt() < 1
+                || Instant.parse(spec.path("effectiveFrom").asText()).isAfter(boundary)
+                || Instant.parse(spec.path("sourceObservedAt").asText()).isAfter(boundary)) {
+            throw new IllegalArgumentException("MBDC contract specification does not support the pinned cohort");
+        }
+    }
+
+    private JsonNode get(String path, Object... vars) throws IOException {
+        byte[] bytes = http.get().uri(path, vars).exchange((request, response) -> {
+            if (!response.getStatusCode().is2xxSuccessful()) throw new IllegalArgumentException("MBDC evidence unavailable");
+            return response.getBody().readNBytes(32769);
+        });
+        if (bytes == null || bytes.length > 32768) throw new IllegalArgumentException("Reference response bounds");
+        return json.readTree(bytes);
+    }
+
+    private Head update(String scope, Instant started, Instant expiry, Evidence evidence) {
+        return transactions.execute(status -> {
+            var previous = read(scope, true);
+            if (previous.checkedAt() != null && !started.isAfter(previous.checkedAt())) return null;
+            Instant acquired = clock.instant();
+            if (evidence == null || !followsVerified(scope, evidence)) {
+                withdraw(scope, previous.id(), acquired, acquired.isBefore(expiry) ? "REFERENCE_UNAVAILABLE" : "EXPIRED");
+                jdbc.update("""
+                        UPDATE shadow_reference_head SET evidence_id = NULL, valid_until = NULL,
+                            status = 'REFERENCE_UNAVAILABLE', checked_at = ?, requested_at = NULL WHERE scope = ?
+                        """, sqlTime(started), scope);
+                return null;
+            }
+            Instant until = started.plus(lease);
+            var rateExpiry = evidence.rate().availabilityTimestamp().plus(maxRateAge);
+            if (rateExpiry.isBefore(until)) until = rateExpiry;
+            if (expiry.isBefore(until)) until = expiry;
+            if (!acquired.isBefore(until)) return null;
+            String content = CutIdentity.hash(evidence);
+            boolean unchanged = content.equals(previous.content()) && started.isBefore(previous.validUntil());
+            String id = unchanged ? previous.id() : CutIdentity.hash(scope, content, acquired);
+            var document = json.valueToTree(evidence).toString();
+            if (!unchanged) {
+                withdraw(scope, previous.id(), acquired, "REFERENCE_SUPERSEDED");
+                jdbc.update("""
+                        INSERT INTO shadow_reference_evidence(scope, evidence_id, content_id, acquired_at, evidence)
+                        VALUES (?, ?, ?, ?, ?::jsonb)
+                        """, scope, id, content, sqlTime(acquired), document);
+            }
+            Instant requested = unchanged ? previous.requestedAt() : null;
+            jdbc.update("""
+                    UPDATE shadow_reference_head SET evidence_id = ?, last_verified_id = ?, checked_at = ?, valid_until = ?,
+                        status = 'AVAILABLE', requested_at = ? WHERE scope = ?
+                    """, id, id, sqlTime(started), sqlTime(until), requested == null ? null : sqlTime(requested), scope);
+            return new Head(id, content, started, unchanged ? previous.acquiredAt() : acquired, until, document, requested);
+        });
+    }
+
+    private void withdraw(String scope, String id, Instant knownAt, String reason) {
+        if (id == null) return;
+        jdbc.update("""
+                INSERT INTO shadow_reference_withdrawal(scope, evidence_id, reason, known_at, retry_at)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                """, scope, id, reason, sqlTime(knownAt), sqlTime(knownAt));
+    }
+
+    private boolean followsVerified(String scope, Evidence incoming) {
+        var previous = jdbc.queryForObject("""
+                SELECT e.evidence::text FROM shadow_reference_head h LEFT JOIN shadow_reference_evidence e
+                    ON e.scope = h.scope AND e.evidence_id = h.last_verified_id WHERE h.scope = ?
+                """, String.class, scope);
+        if (previous == null) return true;
+        try {
+            return follows(json.readValue(previous, Evidence.class), incoming);
+        } catch (IOException invalid) {
+            throw new IllegalStateException("Cannot decode stored reference evidence", invalid);
+        }
+    }
+
+    static boolean follows(Evidence before, Evidence after) {
+        var previous = before.rate();
+        var incoming = after.rate();
+        if (!previous.seriesId().equals(incoming.seriesId())) return false;
+        int date = incoming.observationDate().compareTo(previous.observationDate());
+        if (date < 0 || date == 0 && (incoming.revision() < previous.revision()
+                || incoming.revision() == previous.revision() && !incoming.equals(previous))) return false;
+        var specsById = new java.util.HashMap<String, JsonNode>();
+        for (var spec : before.specifications()) specsById.put(specificationKey(spec), spec);
+        for (var spec : after.specifications()) {
+            var earlier = specsById.get(specificationKey(spec));
+            if (earlier == null) continue;
+            int version = spec.path("recordVersion").asInt();
+            int priorVersion = earlier.path("recordVersion").asInt();
+            if (version < priorVersion || version == priorVersion && !earlier.equals(spec)) return false;
+        }
+        return true;
+    }
+
+    private static String specificationKey(JsonNode spec) {
+        return spec.path("canonicalInstrumentId").asText() + "/" + spec.path("provider").asText();
+    }
+
+    private Head read(String scope, boolean lock) {
+        return jdbc.query("""
+                SELECT h.evidence_id, e.content_id, h.checked_at, e.acquired_at, h.valid_until, e.evidence, h.requested_at
+                FROM shadow_reference_head h LEFT JOIN shadow_reference_evidence e
+                    ON e.scope = h.scope AND e.evidence_id = h.evidence_id WHERE h.scope = ?
+                """ + (lock ? " FOR UPDATE OF h" : ""), (rs, row) -> new Head(rs.getString(1), rs.getString(2),
+                instant(rs, 3), instant(rs, 4), instant(rs, 5), rs.getString(6), instant(rs, 7)), scope)
+                .stream().findFirst().orElse(null);
+    }
+
+    private static Instant instant(java.sql.ResultSet rs, int column) throws java.sql.SQLException {
+        var value = rs.getObject(column, OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
+    }
+
+    private static OffsetDateTime sqlTime(Instant instant) {
+        return instant.atOffset(ZoneOffset.UTC);
+    }
+
+    private String key(String scope) {
+        return topics.observations() + "|" + scope;
+    }
+
+    private static String scopeName(ChainCut.Automatic scope) {
+        return scope.underlying() + "/" + scope.exchange() + "/" + scope.segment() + "/" + scope.expiry();
+    }
+
+    @Override
+    public void close() {
+        scheduler.shutdown();
+        producer.close(Duration.ofSeconds(3));
+    }
+}

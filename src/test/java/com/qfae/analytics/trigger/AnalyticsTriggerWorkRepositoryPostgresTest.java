@@ -27,11 +27,12 @@ class AnalyticsTriggerWorkRepositoryPostgresTest {
         if (!jdbcUrl.matches("jdbc:postgresql://(127\\.0\\.0\\.1|localhost):[0-9]+/analytics_trigger_test")) {
             throw new IllegalStateException("Trigger repository tests require the isolated loopback analytics_trigger_test database");
         }
-        DriverManagerDataSource dataSource = new DriverManagerDataSource(
-                jdbcUrl,
-                requiredProperty("isolated.trigger.repository.username"),
-                requiredProperty("isolated.trigger.repository.password")
-        );
+        String user = requiredProperty("isolated.trigger.repository.username");
+        String password = requiredProperty("isolated.trigger.repository.password");
+        String schema = "trigger_test_" + UUID.randomUUID().toString().replace("-", "");
+        new org.springframework.jdbc.core.JdbcTemplate(new DriverManagerDataSource(jdbcUrl, user, password))
+                .execute("CREATE SCHEMA " + schema);
+        DriverManagerDataSource dataSource = new DriverManagerDataSource(jdbcUrl + "?currentSchema=" + schema, user, password);
         NamedParameterJdbcTemplate jdbcTemplate = new NamedParameterJdbcTemplate(dataSource);
         jdbcTemplate.getJdbcTemplate().execute(Files.readString(
                 Path.of("src/main/resources/db/migration/V4__analytics_trigger_work.sql")
@@ -45,7 +46,6 @@ class AnalyticsTriggerWorkRepositoryPostgresTest {
         jdbcTemplate.getJdbcTemplate().execute(Files.readString(
                 Path.of("src/main/resources/db/migration/V6__durable_w3c_trace_context.sql")
         ));
-        jdbcTemplate.getJdbcTemplate().update("DELETE FROM analytics_trigger_work");
         repository = new AnalyticsTriggerWorkRepository(jdbcTemplate);
     }
 

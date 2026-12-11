@@ -428,8 +428,9 @@ class ShadowFoundationTest {
         });
     }
 
-    @Test
-    void acceptedCorrectionSupersedesTheAffectedLiveVolatilityWindow() throws IOException {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void acceptedCorrectionSupersedesTheAffectedLiveVolatilityWindow(boolean contradictoryPredecessor) throws IOException {
         var plan = routing(1);
         var topics = ShadowTopology.Topics.from("qfae-shadow-volatility", plan.epoch());
         var cutTopics = ShadowTopology.CutTopics.from("qfae-shadow-volatility", plan.epoch());
@@ -476,9 +477,13 @@ class ShadowFoundationTest {
             double shiftedReturn = Math.log(102.0 / middle.path("close").asDouble());
             assertThat(after.path("payload").path("intradayRealizedVariance").asDouble())
                     .isCloseTo(2 * shiftedReturn * shiftedReturn, org.assertj.core.data.Offset.offset(1e-14));
-            var conflicting = (ObjectNode) JSON.readTree(envelope("CANDLE_CORRECTED", middle, revised.deepCopy().put("high", 105.0),
-                    1, UUID.randomUUID()));
+            var beforeConflict = contradictoryPredecessor ? revised.deepCopy().put("high", 104.5) : middle;
+            var afterConflict = revised.deepCopy().put("high", 105.0);
+            if (contradictoryPredecessor) afterConflict.put("tickCount", beforeConflict.path("tickCount").asInt() + 1);
+            var conflicting = (ObjectNode) JSON.readTree(envelope("CANDLE_CORRECTED", beforeConflict, afterConflict,
+                    contradictoryPredecessor ? 2 : 1, UUID.randomUUID()));
             ((ObjectNode) conflicting.path("payload")).put("bucketStartTime", START.plusSeconds(60).toString());
+            if (contradictoryPredecessor) ((ObjectNode) conflicting.path("payload")).put("reason", "LATE_EXCHANGE_TICK_INSERTION");
             corrections.pipeInput(CALL.toString(), JSON.writeValueAsBytes(conflicting), NOW);
             var invalidated = JSON.readTree(output.readValue());
             assertThat(invalidated.path("supersedesEventId").asText()).isEqualTo(after.path("eventId").asText());

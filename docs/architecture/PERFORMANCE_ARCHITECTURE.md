@@ -1,5 +1,9 @@
 # Performance architecture
 
+## Prompt 10.1-R2B smoke
+
+Two isolated 2,000-record ingress runs each offered about 1,000 source inputs/s. They completed 465.1 and 514.6 input equivalents/s at two dispositions per input, with 2.47 and 1.80 seconds p99 and a drain after offered load stopped. The managed reference fixture separately exercises the durable scheduling, withdrawal retry and Kafka admission path at correctness-test scale. These runs do not establish sustained calculation or reference refresh capacity.
+
 ## Prompt 10.1-R2A ingress smoke
 
 `mvn -o -Dtest=ShadowLoadTest -Dqfae.shadow.load-test=true test` ran sequentially against the starting revision and R2A checkout on the same Windows host while the MBDC regression was active. The test submitted 2,000 synthetic inputs, each routed to two shards. This fixture excludes analytical calculation and SQL projection. Both runs drained all expected dispositions. Run-to-run contention prevents attribution of the difference to the correction implementation.

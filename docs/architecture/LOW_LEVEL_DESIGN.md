@@ -1,5 +1,13 @@
 # Service 2 low-level design
 
+## Managed reference processing
+
+`ShadowReferenceRefresh` uses the runtime's already parsed manifest and schedules one configured cohort per invocation on its own scheduler. It authenticates with the existing service token, enforces response, timeout and cohort limits, and uses an evidence lease with a transactional scope head. It refuses older rate or spec revisions and equal-authority conflicting content. Publishing a corrective request acquires a thirty-second SQL lease; the scope remains fenced while a matching eligible projection is missing. The same reference transaction records superseded or unavailable state and an immutable withdrawal intent, and the publisher retries by stable scope and evidence ID.
+
+`CausalCutControl.Admission` binds current reference evidence outside the Streams calculation and requires the acquisition time to precede the cut knowledge time. `ChainCutCoordinator` separates managed IV samples by reference ID in addition to calculation policy. Previously materialized comparisons retain their original payload. Reconstructing or replacing older affected samples remains open.
+
+A reference-triggered request can share one exact cut with up to 16 configured compatible expiries of the same underlying, venue and cadence. A missing sibling is omitted from scheduling. Current term assembly still requires the complete requested expiry set.
+
 ## Retained candle revision processing
 
 `ShadowTopology.ShardOwner` owns the committed candle and its bounded pending sequence gaps. It compares the numerical before image without treating decimal scale or candle generation time as a financial change. It records `DEFERRED_CORRECTION` at initial staging, and emits a `shard-correction` disposition when a predecessor permits reevaluation. An unresolved gap or overflow needs source replay or reconciliation. Conflict wins over choosing an arbitrary equal-sequence branch.

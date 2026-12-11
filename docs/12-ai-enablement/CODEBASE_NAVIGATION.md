@@ -1,5 +1,7 @@
 # Codebase navigation
 
+For reference-driven eligibility, follow `ShadowReferenceRefresh`, `CausalCutControl.Admission`, V14 and the V15 live term read. Reference refresh can withhold current eligibility before a replacement is published. The reference withdrawal event and the original immutable contract serve separate consumer purposes. See the [managed reference contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#managed-reference-eligibility-and-withdrawal).
+
 For candle correction cases, follow `MbdcObservationDecoder` to `ShadowTopology.ShardOwner` and `VolatilityCutWork`. For quote-derived revisions, inspect `ChainCutCoordinator` and `LiveIvHistory` independently. Current contract eligibility is exposed through V13; V12 retains the original immutable payload and observed-prefix evidence. See the [event contracts](../architecture/DATA_AND_EVENT_CONTRACTS.md#candle-correction-authority-and-current-contract-eligibility).
 
 For immutable contract queries, inspect `ShadowChainProjection.materializeContract` and V12. For deterministic IV evidence and cache retirement, inspect `LiveIvHistory.evaluate`, `LiveIvHistory.retired`, and the worker's bounded sweep in `ChainCutCoordinator`. [Consumer contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#immutable-contract-outputs-and-observed-prefixes)

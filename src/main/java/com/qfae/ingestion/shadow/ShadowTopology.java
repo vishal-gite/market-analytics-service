@@ -544,6 +544,7 @@ final class ShadowTopology {
             byte[] raw = candles.fetch(key, bucket);
             var pending = new java.util.ArrayList<CanonicalObservation>();
             if (raw != null) pending.addAll(read(raw, PendingCorrections.class).observations());
+            if (pending.stream().anyMatch(existing -> existing.body().equals(observation.body()))) return Reason.DUPLICATE;
             if (pending.size() >= 32) return Reason.CORRECTION_BUFFER_FULL;
             pending.add(observation);
             candles.put(key, encode(new PendingCorrections(pending)), bucket);
@@ -589,13 +590,7 @@ final class ShadowTopology {
                 if (next.sequence() == previous.sequence() || next.correctionId() != null
                         && next.correctionId().equals(previous.correctionId())) {
                     if (next.sameRevision(previous)) return Reason.DUPLICATE;
-                    if (!previous.conflicting()) {
-                        var disputed = new StoredBar(previous.sequence(), previous.correctionId(), previous.original(), previous.current(),
-                                previous.reason(), previous.appliedAt(), previous.source(), previous.observationId(), previous.latest(), true);
-                        candles.put(bucketKey, encode(disputed), bucket);
-                        if (retained != null && ownsVolatilityWindow(route, observation)) enqueueVolatility(bucketKey, disputed, observation, true);
-                    }
-                    return Reason.CONFLICTING_CORRECTION;
+                    return dispute(bucketKey, bucket, route, observation, previous, retained != null);
                 }
             }
             if (correction != null && previous != null && previous.conflicting()) {
@@ -605,6 +600,9 @@ final class ShadowTopology {
                 return Reason.DEFERRED_CORRECTION;
             }
             if (correction != null && !VolatilityCutWork.sameCandle(previous.current(), next.original())) {
+                if (consistentLateTick(correction)) {
+                    return dispute(bucketKey, bucket, route, observation, previous, retained != null);
+                }
                 return Reason.UNVERIFIED_CORRECTION_PREDECESSOR;
             }
             candles.put(bucketKey, encode(next), bucket);
@@ -612,6 +610,26 @@ final class ShadowTopology {
                 enqueueVolatility(bucketKey, next, observation, correction != null);
             }
             return Reason.ACCEPTED;
+        }
+
+        private Reason dispute(String bucketKey, long bucket, String route, CanonicalObservation observation,
+                               StoredBar previous, boolean hasVolatilityPolicy) {
+            if (!previous.conflicting()) {
+                var disputed = new StoredBar(previous.sequence(), previous.correctionId(), previous.original(), previous.current(),
+                        previous.reason(), previous.appliedAt(), previous.source(), previous.observationId(), previous.latest(), true);
+                candles.put(bucketKey, encode(disputed), bucket);
+                if (hasVolatilityPolicy && ownsVolatilityWindow(route, observation)) enqueueVolatility(bucketKey, disputed, observation, true);
+            }
+            return Reason.CONFLICTING_CORRECTION;
+        }
+
+        private boolean consistentLateTick(Correction correction) {
+            var original = correction.originalCandle();
+            var revised = correction.correctedCandle();
+            return "LATE_EXCHANGE_TICK_INSERTION".equals(correction.reason())
+                    && original.open().compareTo(revised.open()) == 0 && original.close().compareTo(revised.close()) == 0
+                    && original.volume() == revised.volume() && revised.tickCount() == (long) original.tickCount() + 1
+                    && revised.high().compareTo(original.high()) >= 0 && revised.low().compareTo(original.low()) <= 0;
         }
 
         private boolean ownsVolatilityWindow(String route, CanonicalObservation observation) {

@@ -69,7 +69,9 @@ class ShadowConfiguration {
     ShadowRuntime shadowMarketState(Settings settings, ObjectMapper mapper, MeterRegistry metrics,
                                    BrentImpliedVolatilitySolver solver,
                                    @Value("${qfae.shadow.chain-cuts-enabled:false}") boolean cutsEnabled,
-                                   @Value("${qfae.shadow.chain-causal-enabled:false}") boolean causalEnabled) throws java.io.IOException {
+                                   @Value("${qfae.shadow.chain-causal-enabled:false}") boolean causalEnabled,
+                                   @Value("${qfae.shadow.reference-refresh-enabled:false}") boolean refreshEnabled,
+                                   @Value("${qfae.shadow.reference-rate-series:}") String rateSeries) throws java.io.IOException {
         ObjectMapper json = codec(mapper);
         if (Files.size(settings.manifest()) > 8 * 1024 * 1024) {
             throw new IllegalArgumentException("Shadow deployment manifest exceeds 8 MiB");
@@ -90,6 +92,10 @@ class ShadowConfiguration {
         if (cutsEnabled) fingerprint = MbdcObservationDecoder.digest((fingerprint + "|chain-cuts-v6|" + causalEnabled
                 + "|" + CutIdentity.hash(solver.numericalPolicy()))
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (refreshEnabled) {
+            if (!cutsEnabled || !causalEnabled) throw new IllegalArgumentException("Reference refresh requires causal cuts");
+            fingerprint = CutIdentity.hash(fingerprint, "managed-reference-v1", rateSeries);
+        }
         var builder = new ShadowTopology(json, references, routing, topics, Clock.systemUTC(), metrics,
                 fingerprint, settings.quoteHistory(), settings.dedupRetention());
         var sourceTopics = settings.sourceTopics().toArray(String[]::new);
@@ -101,6 +107,6 @@ class ShadowConfiguration {
                 : builder.build(sourceTopics);
         return new ShadowRuntime(settings, routing, topics, topology, metrics,
                 additional == null ? List.of() : additional.all(),
-                config.topicIds() == null ? Map.of() : config.topicIds());
+                config.topicIds() == null ? Map.of() : config.topicIds(), config);
     }
 }

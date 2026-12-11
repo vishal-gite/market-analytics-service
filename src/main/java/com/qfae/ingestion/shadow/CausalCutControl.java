@@ -16,6 +16,7 @@ import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
@@ -30,8 +31,9 @@ import org.springframework.kafka.listener.MessageListener;
         havingValue = "true")
 class CausalCutControl {
     @Bean
-    Admission causalCutAdmission(ShadowRuntime runtime, ObjectMapper mapper, MeterRegistry metrics) {
-        return new Admission(runtime, ShadowConfiguration.codec(mapper), metrics);
+    Admission causalCutAdmission(ShadowRuntime runtime, ObjectMapper mapper, MeterRegistry metrics,
+                                 ObjectProvider<ShadowReferenceRefresh> referenceRefresh) {
+        return new Admission(runtime, ShadowConfiguration.codec(mapper), metrics, referenceRefresh.getIfAvailable());
     }
 
     @Bean
@@ -57,12 +59,18 @@ class CausalCutControl {
         private final KafkaConsumer<byte[], byte[]> reader;
         private final KafkaProducer<String, byte[]> producer;
         private final BrokerCutAttestor attestor;
+        private final ShadowReferenceRefresh referenceRefresh;
         private final Clock clock = Clock.systemUTC();
 
         Admission(ShadowRuntime runtime, ObjectMapper json, MeterRegistry metrics) {
+            this(runtime, json, metrics, null);
+        }
+
+        Admission(ShadowRuntime runtime, ObjectMapper json, MeterRegistry metrics, ShadowReferenceRefresh referenceRefresh) {
             this.runtime = runtime;
             this.json = json;
             this.metrics = metrics;
+            this.referenceRefresh = referenceRefresh;
             var settings = runtime.settings();
             String epoch = runtime.plan().epoch();
             topics = ShadowTopology.CutTopics.from(settings.namespace(), epoch);
@@ -92,6 +100,17 @@ class CausalCutControl {
                     send(topics.requests(), record.key(), new byte[0]);
                     return;
                 }
+                if (referenceRefresh != null) {
+                    var bound = referenceRefresh.bind(cut);
+                    if (bound == null) {
+                        var id = cut.id().toString();
+                        var position = new ShadowTopology.Coordinate(record.topic(), record.partition(), record.offset());
+                        send(topics.lifecycle(), id, json.writeValueAsBytes(new ShadowTopology.CutLifecycle(
+                                id, "reference", "UNAVAILABLE", "REFERENCE_EVIDENCE_UNAVAILABLE", position)));
+                        return;
+                    }
+                    cut = bound;
+                }
                 CausalPrefix proof;
                 try {
                     proof = attestor.attest(admin, reader, cut, runtime.settings().sourceTopics(), runtime.topics());
@@ -103,7 +122,7 @@ class CausalCutControl {
                     var position = new ShadowTopology.Coordinate(record.topic(), record.partition(), record.offset());
                     send(topics.lifecycle(), id, json.writeValueAsBytes(new ShadowTopology.CutLifecycle(
                             id, "attestation", "UNAVAILABLE", "PREFIX_EVIDENCE_UNAVAILABLE", position)));
-                    send(topics.requests(), cut.scope(), record.value());
+                    send(topics.requests(), cut.scope(), json.writeValueAsBytes(cut));
                     metrics.counter("qfae.shadow.cut.attestation", "result", "unavailable").increment();
                     return;
                 }

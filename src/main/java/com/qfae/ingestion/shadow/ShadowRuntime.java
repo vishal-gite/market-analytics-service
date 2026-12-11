@@ -34,6 +34,7 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
     private final MeterRegistry metrics;
     private final java.util.List<String> additionalTopics;
     private final Map<String, String> topicIds;
+    private final ShadowConfiguration.Deployment deployment;
     private volatile KafkaStreams streams;
     private KafkaStreamsMetrics kafkaMetrics;
     private volatile String startupFailure;
@@ -48,6 +49,12 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
     ShadowRuntime(ShadowConfiguration.Settings settings, RoutingPlan plan, ShadowTopology.Topics topics,
                   Topology topology, MeterRegistry metrics, java.util.List<String> additionalTopics,
                   Map<String, String> topicIds) {
+        this(settings, plan, topics, topology, metrics, additionalTopics, topicIds, null);
+    }
+
+    ShadowRuntime(ShadowConfiguration.Settings settings, RoutingPlan plan, ShadowTopology.Topics topics,
+                  Topology topology, MeterRegistry metrics, java.util.List<String> additionalTopics,
+                  Map<String, String> topicIds, ShadowConfiguration.Deployment deployment) {
         this.settings = settings;
         this.plan = plan;
         this.topics = topics;
@@ -55,6 +62,7 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
         this.metrics = metrics;
         this.additionalTopics = java.util.List.copyOf(additionalTopics);
         this.topicIds = Map.copyOf(topicIds);
+        this.deployment = deployment;
     }
 
     static Properties configuration(ShadowConfiguration.Settings settings, String epoch) {
@@ -231,6 +239,7 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
     }
 
     ShadowConfiguration.Settings settings() { return settings; }
+    ShadowConfiguration.Deployment deployment() { return deployment; }
     RoutingPlan plan() { return plan; }
     ShadowTopology.Topics topics() { return topics; }
     Map<String, String> topicIds() { return topicIds; }
