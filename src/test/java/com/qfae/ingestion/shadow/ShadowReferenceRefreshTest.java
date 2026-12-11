@@ -78,7 +78,7 @@ class ShadowReferenceRefreshTest {
         for (String migration : List.of("V7__shadow_chain_observations.sql", "V8__shadow_chain_supersession.sql",
                 "V9__shadow_chain_revision_views.sql", "V10__shadow_chain_as_of_reads.sql",
                 "V12__immutable_shadow_contract_observations.sql", "V13__shadow_current_contract_expiry.sql",
-                "V14__shadow_reference_authority.sql")) {
+                "V14__shadow_reference_authority.sql", "V16__shadow_scope_authority.sql")) {
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration", migration)));
         }
         var underlying = UUID.randomUUID();
@@ -123,12 +123,13 @@ class ShadowReferenceRefreshTest {
                         .put("effectiveFrom", now.minusSeconds(3600).toString())
                         .put("sourceObservedAt", now.minusSeconds(3600).toString());
             }
-            var bytes = json.writeValueAsBytes(response);
+            var bytes = json.writeValueAsBytes(path.endsWith("/observed-batch") ? List.of(response) : response);
             exchange.sendResponseHeaders(down.get() ? 503 : 200, bytes.length);
             try (var body = exchange.getResponseBody()) { body.write(bytes); }
         });
         server.start();
         var cutTopics = ShadowTopology.CutTopics.from("qfae-shadow-test", deployment.epoch());
+        ShadowConfiguration.registerScopes(jdbc, "qfae-shadow-test", cutTopics.observations(), deployment, true);
         var broker = new EmbeddedKafkaKraftBroker(1, 1, cutTopics.admissions());
         broker.brokerProperty("auto.create.topics.enable", "false");
         try {

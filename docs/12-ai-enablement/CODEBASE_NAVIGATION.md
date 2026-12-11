@@ -1,5 +1,7 @@
 # Codebase navigation
 
+For R2C revisions follow ChainCut.RevisionAuthority, ChainCutCoordinator, ShadowChainProjection, and the V16 scope registry. The current view excludes scopes that lack active deployment authority. Historical and consumer-observed-prefix queries have separate guarantees.
+
 For reference-driven eligibility, follow `ShadowReferenceRefresh`, `CausalCutControl.Admission`, V14 and the V15 live term read. Reference refresh can withhold current eligibility before a replacement is published. The reference withdrawal event and the original immutable contract serve separate consumer purposes. See the [managed reference contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#managed-reference-eligibility-and-withdrawal).
 
 For candle correction cases, follow `MbdcObservationDecoder` to `ShadowTopology.ShardOwner` and `VolatilityCutWork`. For quote-derived revisions, inspect `ChainCutCoordinator` and `LiveIvHistory` independently. Current contract eligibility is exposed through V13; V12 retains the original immutable payload and observed-prefix evidence. See the [event contracts](../architecture/DATA_AND_EVENT_CONTRACTS.md#candle-correction-authority-and-current-contract-eligibility).

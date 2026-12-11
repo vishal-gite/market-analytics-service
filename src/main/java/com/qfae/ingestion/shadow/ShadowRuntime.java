@@ -10,12 +10,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.DescribeConfigsResult;
+import org.apache.kafka.clients.admin.ListOffsetsResult.ListOffsetsResultInfo;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.streams.KafkaStreams;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.Topology;
+import org.apache.kafka.streams.TopologyDescription.Source;
 import org.apache.kafka.streams.errors.StreamsUncaughtExceptionHandler;
 import org.apache.kafka.streams.processor.StateRestoreListener;
 import org.apache.kafka.common.TopicPartition;
@@ -223,9 +226,34 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
                         .map(org.apache.kafka.streams.TopologyDescription.Processor.class::cast)
                         .flatMap(p -> p.stores().stream()).map(store -> group + "-" + store + "-changelog").distinct().toList();
                 checkTopicIds(admin.describeTopics(changelogs).allTopicNames().get(6, TimeUnit.SECONDS));
+                initializeEmptyInputs(admin, group, committed, retained, ends);
             }
             return committed.isEmpty();
         }
+    }
+
+    private void initializeEmptyInputs(Admin admin, String group, Map<TopicPartition, OffsetAndMetadata> committed,
+                                       Map<TopicPartition, ListOffsetsResultInfo> retained,
+                                       Map<TopicPartition, ListOffsetsResultInfo> ends)
+            throws Exception {
+        var inputs = topology.describe().subtopologies().stream().flatMap(t -> t.nodes().stream())
+                .filter(Source.class::isInstance).map(Source.class::cast)
+                .flatMap(source -> source.topicSet().stream()).collect(java.util.stream.Collectors.toSet());
+        var emptyInputs = new HashMap<TopicPartition, OffsetAndMetadata>();
+        for (var entry : ends.entrySet()) {
+            var partition = entry.getKey();
+            if (!inputs.contains(partition.topic()) || committed.containsKey(partition)) continue;
+            if (!settings.bootstrapFromEarliest() || !topicIds.containsKey(partition.topic())
+                    || retained.get(partition).offset() != 0 || entry.getValue().offset() != 0) {
+                throw new RetainedInputGap();
+            }
+            emptyInputs.put(partition, new OffsetAndMetadata(0));
+        }
+        if (emptyInputs.isEmpty()) return;
+        // Kafka refuses an offset change for subscribed partitions while the group has active members.
+        // Only never-used, attested inputs are initialized. Every existing offset remains untouched.
+        admin.alterConsumerGroupOffsets(group, emptyInputs).all().get(6, TimeUnit.SECONDS);
+        metrics.counter("qfae.shadow.bootstrap.empty.inputs").increment(emptyInputs.size());
     }
 
     private void checkTopicIds(Map<String, org.apache.kafka.clients.admin.TopicDescription> descriptions) {

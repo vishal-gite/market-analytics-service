@@ -41,7 +41,19 @@ final class ChainCutCoordinator {
 
     record Pending(ChainCut cut, List<String> expected, List<UUID> contracts,
                    TreeMap<String, ChainCut.Capture> captures, boolean conflict, int expectedCalls) {}
-    record RevisionHead(UUID eventId, Map<UUID, UUID> contractEvents, boolean eligible, boolean fenced, int observed, int usable) {
+    record RevisionHead(UUID eventId, Map<UUID, UUID> contractEvents, boolean eligible, boolean fenced, int observed, int usable,
+                        Instant knowledgeCut, String authorityEvidence) {
+        RevisionHead(UUID eventId, Map<UUID, UUID> contractEvents, boolean eligible, boolean fenced, int observed, int usable) {
+            this(eventId, contractEvents, eligible, fenced, observed, usable, null, null);
+        }
+
+        boolean authoritative() { return authorityEvidence != null; }
+
+        boolean authorizes(ChainCut.RevisionAuthority authority) {
+            return eventId.equals(authority.predecessorEvent()) && knowledgeCut != null
+                    && !authority.knownAt().isBefore(knowledgeCut) && !authority.evidenceId().equals(authorityEvidence);
+        }
+
         boolean improves(RevisionHead previous) {
             return (!previous.eligible() || eligible) && (!previous.fenced() || fenced)
                     && observed >= previous.observed() && usable >= previous.usable()
@@ -94,6 +106,12 @@ final class ChainCutCoordinator {
                 long window = cut.knowledgeCut().toEpochMilli();
                 if (finished.fetch(key, window) != null) return;
                 byte[] stored = pending.get(key);
+                if (cut.revisionAuthority() != null && (part.requiredRoutes().isEmpty()
+                        || (stored == null && (clock.instant().isAfter(cut.deadline()) || atCapacity())))) {
+                    publish(key, new Pending(cut, List.of(), part.expectedContracts(), new TreeMap<>(), false,
+                            part.expectedCalls()), clock.millis());
+                    return;
+                }
                 if (stored == null && clock.instant().isAfter(cut.deadline())) {
                     lifecycle(cut, "EXPIRED", "WORK_DEADLINE", record.timestamp());
                     finished.put(key, new byte[]{1}, window);
@@ -107,7 +125,8 @@ final class ChainCutCoordinator {
                 var previous = stored == null ? new Pending(cut, part.requiredRoutes(),
                         part.expectedContracts(), new TreeMap<>(), false, part.expectedCalls()) : decode(stored, Pending.class);
                 var captures = previous.captures();
-                boolean conflict = previous.conflict() || !previous.cut().withPrefix(null).equals(cut.withPrefix(null))
+                boolean conflict = previous.conflict()
+                        || cut.revisionAuthority() == null && !previous.cut().withPrefix(null).equals(cut.withPrefix(null))
                         || !previous.expected().equals(part.requiredRoutes()) || !previous.contracts().equals(part.expectedContracts())
                         || previous.expectedCalls() != part.expectedCalls();
                 if (!conflict && previous.cut().prefix() != null && (cut.prefix() == null
@@ -187,7 +206,8 @@ final class ChainCutCoordinator {
             }
 
             private void publish(String key, Pending active, long now) {
-                String scope = active.cut().scope();
+                var cut = active.cut();
+                String scope = cut.scope();
                 ChainCutAnalytics.Calculation calculation;
                 try {
                     byte[] earlier = prior.get(scope);
@@ -205,14 +225,27 @@ final class ChainCutCoordinator {
                 var event = calculation.event();
                 String revisionKey = event.logicalKey() + "/" + event.calculationConfigHash();
                 long revisionTime = event.knowledgeCut().toEpochMilli();
-                byte[] existing = revisions.fetch(revisionKey, revisionTime);
+                String authorityKey = "authority/" + scope + "/" + cut.marketCut() + "/" + event.calculationConfigHash();
+                long marketTime = cut.marketCut().toEpochMilli();
+                byte[] authorityBytes = revisions.fetch(authorityKey, marketTime);
+                var authorityHead = authorityBytes == null ? null : decode(authorityBytes, RevisionHead.class);
+                var claim = cut.revisionAuthority();
+                if (claim != null && (authorityHead == null || !authorityHead.authorizes(claim))) {
+                    complete(key, active, now, "REJECTED", "AUTHORITY_PREDECESSOR_UNVERIFIED");
+                    return;
+                }
+                if (claim == null && authorityHead != null && authorityHead.authoritative()) {
+                    complete(key, active, now, "RETAINED_EXISTING_REVISION", "AUTHORITATIVE_HEAD");
+                    return;
+                }
+                byte[] existing = claim == null ? revisions.fetch(revisionKey, revisionTime) : authorityBytes;
                 var last = existing == null ? null : decode(existing, RevisionHead.class);
-                var coverage = event.payload() == null ? null : event.payload().coverage();
-                var next = new RevisionHead(event.eventId(), Map.of(),
-                        event.eligibleForPointInTime(), coverage != null && coverage.sourcePrefixVerified(),
-                        coverage == null ? 0 : coverage.observed(), coverage == null ? 0 : coverage.eligible());
-                if (last != null && (next.eventId().equals(last.eventId()) || !next.improves(last))) {
-                    complete(key, active, now, next.eventId().equals(last.eventId()) ? "DUPLICATE" : "RETAINED_EXISTING_REVISION",
+                if (claim != null && (claim.action() == ChainCut.RevisionAction.WITHDRAW || event.payload() == null)) {
+                    event = compactWithdrawal(active, last, now, "REPLACEMENT_UNAVAILABLE", outputTopic);
+                    calculation = new ChainCutAnalytics.Calculation(event, null);
+                }
+                if (claim == null && last != null && (event.eventId().equals(last.eventId()) || !revision(event, Map.of()).improves(last))) {
+                    complete(key, active, now, event.eventId().equals(last.eventId()) ? "DUPLICATE" : "RETAINED_EXISTING_REVISION",
                             "EVALUATED");
                     return;
                 }
@@ -224,7 +257,8 @@ final class ChainCutCoordinator {
                     var contract = sample.cohort().contract();
                     String historyKey = scope + "/" + contract + "/" + event.calculationConfigHash();
                     if (published.carryEvidence().rateRef().startsWith("mbdc:")) {
-                        historyKey += "/" + published.carryEvidence().rateRef();
+                        String historyReference = published.carryEvidence().ivHistoryReference();
+                        historyKey += "/" + (historyReference == null ? published.carryEvidence().rateRef() : historyReference);
                     }
                     byte[] stored = ivHistory.get(historyKey);
                     var update = LiveIvHistory.evaluate(historyPolicy, event.calculationConfigHash(),
@@ -235,9 +269,17 @@ final class ChainCutCoordinator {
                 List<Publication> publications;
                 try {
                     publications = prepare(scope, published, active.cut(), contractTopic, last, comparisons, this::encode);
-                } catch (IllegalArgumentException invalid) {
-                    complete(key, active, now, "REJECTED", "PUBLICATION_BUDGET_OR_MEMBERSHIP");
-                    return;
+                } catch (IllegalArgumentException | IllegalStateException invalid) {
+                    if (claim == null) {
+                        if (invalid instanceof IllegalStateException fatal) throw fatal;
+                        complete(key, active, now, "REJECTED", "PUBLICATION_BUDGET_OR_MEMBERSHIP");
+                        return;
+                    }
+                    event = compactWithdrawal(active, last, now, "REPLACEMENT_OUTPUT_UNAVAILABLE", outputTopic);
+                    published = event.superseding(last.eventId());
+                    calculation = new ChainCutAnalytics.Calculation(event, null);
+                    historyWrites.clear();
+                    publications = prepare(scope, published, cut, contractTopic, last, Map.of(), this::encode);
                 }
                 var contractEvents = new java.util.HashMap<UUID, UUID>();
                 var currentMembers = java.util.Set.copyOf(event.expectedContracts());
@@ -247,19 +289,35 @@ final class ChainCutCoordinator {
                         if (currentMembers.contains(member)) contractEvents.put(member, publication.contractEvent());
                     }
                 }
-                byte[] revisionBytes = encode(new RevisionHead(next.eventId(), contractEvents, next.eligible(),
-                        next.fenced(), next.observed(), next.usable()));
+                byte[] revisionBytes = encode(revision(event, contractEvents));
                 byte[] priorBytes = calculation.next() == null ? null : encode(calculation.next());
                 // No locally recovered exception is allowed after the first forward.
                 for (var publication : publications) {
                     context().forward(new Record<>(publication.key(), publication.value(), now), publication.sink());
                 }
                 revisions.put(revisionKey, revisionBytes, revisionTime);
+                if (authorityHead == null || !authorityHead.knowledgeCut().isAfter(event.knowledgeCut())) {
+                    revisions.put(authorityKey, revisionBytes, marketTime);
+                }
                 for (var write : historyWrites.entrySet()) ivHistory.put(write.getKey(), write.getValue());
                 if (priorBytes != null) prior.put(scope, priorBytes);
                 complete(key, active, now, event.payload() == null ? "UNAVAILABLE" : event.completeness(),
                         active.conflict() ? "CONFLICTING_CAPTURE"
                                 : active.captures().size() < active.expected().size() ? "CAPTURE_DEADLINE" : "EVALUATED");
+            }
+
+            private ChainCutAnalytics.Envelope compactWithdrawal(Pending active, RevisionHead last, long now,
+                                                                 String reason, String topic) {
+                return analytics.withdrawn(active, last.contractEvents().keySet().stream().sorted().toList(),
+                        Instant.ofEpochMilli(now), reason, topic);
+            }
+
+            private RevisionHead revision(ChainCutAnalytics.Envelope event, Map<UUID, UUID> contractEvents) {
+                var coverage = event.payload() == null ? null : event.payload().coverage();
+                return new RevisionHead(event.eventId(), contractEvents, event.eligibleForPointInTime(),
+                        coverage != null && coverage.sourcePrefixVerified(), coverage == null ? 0 : coverage.observed(),
+                        coverage == null ? 0 : coverage.eligible(), event.knowledgeCut(),
+                        event.revisionAuthority() == null ? null : event.revisionAuthority().evidenceId());
             }
 
             private void complete(String key, Pending active, long now, String disposition, String reason) {
@@ -325,7 +383,9 @@ final class ChainCutCoordinator {
     }
 
     private static boolean valid(ChainCut.Capture part) {
-        return !part.requiredRoutes().isEmpty() && part.requiredRoutes().size() <= 64
+        if (part.cut().revisionAuthority() != null && part.cut().prefix() == null) return false;
+        return (!part.requiredRoutes().isEmpty() || part.cut().revisionAuthority() != null && part.route() == null)
+                && part.requiredRoutes().size() <= 64
                 && part.requiredRoutes().stream().distinct().count() == part.requiredRoutes().size()
                 && (part.route() == null ? part.options().isEmpty() && part.futures().isEmpty()
                         && part.baselines().isEmpty() && part.spot() == null : part.requiredRoutes().contains(part.route()))

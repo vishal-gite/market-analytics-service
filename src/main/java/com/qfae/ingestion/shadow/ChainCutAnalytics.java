@@ -108,12 +108,12 @@ final class ChainCutAnalytics {
                     Instant calculatedAt, Instant durablyAvailableAt, String timeMode, String formulaVersion,
                     String calculationConfigHash, String referenceSnapshotId, String topologyEpoch,
                     String completeness, List<String> reasons, boolean eligibleForPointInTime, Summary payload,
-                    List<UUID> expectedContracts, ChainCut.Carry carryEvidence) {
+                    List<UUID> expectedContracts, ChainCut.Carry carryEvidence, ChainCut.RevisionAuthority revisionAuthority) {
         Envelope superseding(UUID earlier) {
             return new Envelope(schemaVersion, eventType, eventId, logicalKey, revisionId, earlier, authority, eventAt,
                     cutoffAt, knowledgeCut, inputKnownAt, calculatedAt, durablyAvailableAt, timeMode, formulaVersion,
                     calculationConfigHash, referenceSnapshotId, topologyEpoch, completeness, reasons, eligibleForPointInTime,
-                    payload, expectedContracts, carryEvidence);
+                    payload, expectedContracts, carryEvidence, revisionAuthority);
         }
     }
 
@@ -226,6 +226,11 @@ final class ChainCutAnalytics {
         return envelope(active, now, "UNKNOWN", List.of(active.conflict() ? "CONFLICTING_CAPTURE" : "UNAVAILABLE"), null, outputTopic);
     }
 
+    Envelope withdrawn(ChainCutCoordinator.Pending active, List<UUID> members, Instant now, String reason, String outputTopic) {
+        var compact = new ChainCutCoordinator.Pending(active.cut(), List.of(), members, new TreeMap<>(), false, 0);
+        return envelope(compact, now, "UNKNOWN", List.of("AUTHORITATIVE_INVALIDATION", reason), null, outputTopic);
+    }
+
     private Envelope envelope(ChainCutCoordinator.Pending active, Instant now, String completeness,
                                      List<String> reasons, Summary result, String outputTopic) {
         var cut = active.cut();
@@ -237,6 +242,7 @@ final class ChainCutAnalytics {
         var eventId = CutIdentity.id("chain-shadow-event-v2", outputTopic, cut.epoch(), revision);
         var known = new ArrayList<Instant>();
         known.add(cut.carry().knownAt());
+        if (cut.revisionAuthority() != null) known.add(cut.revisionAuthority().knownAt());
         if (result != null) {
             result.legs().forEach(leg -> {
                 known.add(leg.input().knownAt());
@@ -259,7 +265,7 @@ final class ChainCutAnalytics {
         return new Envelope(2, "CHAIN_ANALYTICS", eventId, key, revision, null, "SHADOW", cut.marketCut(), cut.marketCut(),
                 cut.knowledgeCut(), known.stream().max(Instant::compareTo).orElse(null), now, null, "LIVE",
                 BlackScholesFormula.VERSION, config, cut.generation(), cut.epoch(), completeness, reasons,
-                "COMPLETE".equals(completeness), result, members, cut.carry());
+                "COMPLETE".equals(completeness), result, members, cut.carry(), cut.revisionAuthority());
     }
 
     private static List<AttributionPoint> attributionPoints(BigDecimal atm, List<AlignedOptionValuation.Result> results) {

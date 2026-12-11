@@ -1,5 +1,7 @@
 # Service 2 engineering instructions
 
+Use the [certified correction contract](docs/architecture/DATA_AND_EVENT_CONTRACTS.md#certified-analytical-correction-and-current-epoch) for predecessor-anchored withdrawals. Do not infer source retractions from quote updates or use an absent managed lease as approval.
+
 Follow the [managed reference contract](docs/architecture/DATA_AND_EVENT_CONTRACTS.md#managed-reference-eligibility-and-withdrawal) when changing automatic admission or current reads. Keep reference refresh and withdrawal retry outside market processing threads, and preserve historical claims independently of current leases.
 
 This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2. Use the canonical QFAE identifiers and follow the deployment migration runbook for stateful resources.

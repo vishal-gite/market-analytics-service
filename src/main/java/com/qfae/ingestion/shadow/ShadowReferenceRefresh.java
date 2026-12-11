@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -84,7 +85,12 @@ final class ShadowReferenceRefresh implements AutoCloseable {
         }
     }
 
-    record Evidence(Rate rate, List<JsonNode> specifications, JsonNode expirySession, ChainCut.Carry assumption) {}
+    record Evidence(Rate rate, List<JsonNode> specifications, JsonNode expirySession, ChainCut.Carry assumption,
+                    String ivHistoryIdentity) {
+        Evidence(Rate rate, List<JsonNode> specifications, JsonNode expirySession, ChainCut.Carry assumption) {
+            this(rate, specifications, expirySession, assumption, null);
+        }
+    }
     record Head(String id, String content, Instant checkedAt, Instant acquiredAt, Instant validUntil,
                 String document, Instant requestedAt) {}
     private record Withdrawal(String scope, String id, String reason, Instant knownAt) {}
@@ -155,6 +161,10 @@ final class ShadowReferenceRefresh implements AutoCloseable {
         cursor = (cursor + 1) % scopes.size();
         Instant started = clock.instant();
         String key = key(scopeName(scope));
+        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM shadow_scope_authority WHERE projected_scope = ? AND reference_mode = 'MANAGED')
+                """, Boolean.class, key))) return;
+        jdbc.update("INSERT INTO shadow_reference_head(scope, status) VALUES (?, 'AWAITING_REFERENCE') ON CONFLICT DO NOTHING", key);
         if (!started.isBefore(scope.expiry())) {
             update(key, started, scope.expiry(), null);
             return;
@@ -173,9 +183,11 @@ final class ShadowReferenceRefresh implements AutoCloseable {
         Instant now = clock.instant();
         if (!now.isBefore(head.validUntil()) || !now.isBefore(scope.expiry())) return;
         try {
+            var cohort = scopes.stream().filter(item -> sameCohort(scope, item) && now.isBefore(item.expiry())).toList();
+            if (cohort.size() > 16) cohort = List.of(scope);
             var cut = bind(scope.at(deployment.epoch(), deployment.references().generation(), now), head);
-            if (cut == null || !claimRequest(key, head, now)) return;
-            sendCoordinated(cut, scope, now);
+            if (cut == null || !claimRequest(key, head, now, cohort)) return;
+            sendCoordinated(cut, scope, now, cohort);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } catch (Exception failed) {
@@ -183,8 +195,8 @@ final class ShadowReferenceRefresh implements AutoCloseable {
         }
     }
 
-    private void sendCoordinated(ChainCut primary, ChainCut.Automatic changed, Instant cutTime) throws Exception {
-        var cohort = scopes.stream().filter(scope -> sameCohort(changed, scope)).toList();
+    private void sendCoordinated(ChainCut primary, ChainCut.Automatic changed, Instant cutTime,
+                                 List<ChainCut.Automatic> cohort) throws Exception {
         var cuts = new ArrayList<ChainCut>();
         cuts.add(primary);
         if (cohort.size() >= 2 && cohort.size() <= 16) {
@@ -202,6 +214,12 @@ final class ShadowReferenceRefresh implements AutoCloseable {
         }
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         for (var ack : pending) ack.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        if (cuts.size() != cohort.size()) {
+            var output = new ShadowTopology.CutLifecycle(primary.id().toString(), "reference", "INCOMPLETE",
+                    "EXPIRY_REFERENCE_UNAVAILABLE", null);
+            producer.send(new ProducerRecord<>(topics.lifecycle(), primary.scope(), json.writeValueAsBytes(output)))
+                    .get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        }
     }
 
     static boolean sameCohort(ChainCut.Automatic left, ChainCut.Automatic right) {
@@ -238,21 +256,35 @@ final class ShadowReferenceRefresh implements AutoCloseable {
         }
     }
 
-    private boolean claimRequest(String scope, Head head, Instant now) {
+    private boolean claimRequest(String scope, Head head, Instant now, List<ChainCut.Automatic> cohort) {
         if (head.requestedAt() != null && now.isBefore(head.requestedAt().plusSeconds(30))) return false;
+        String[] scopeIds = cohort.stream().map(ShadowReferenceRefresh::scopeName).map(this::key).toArray(String[]::new);
         return jdbc.update("""
                 UPDATE shadow_reference_head h SET requested_at = ?
                 WHERE h.scope = ? AND h.evidence_id = ? AND h.valid_until > ?
                     AND (h.requested_at IS NULL OR h.requested_at <= ?)
-                    AND NOT EXISTS (SELECT 1 FROM shadow_chain_latest_eligible c
-                        WHERE c.scope = h.scope AND c.payload #>> '{carryEvidence,rateRef}' = 'mbdc:' || h.evidence_id)
-                """, sqlTime(now), scope, head.id(), sqlTime(now), sqlTime(now.minusSeconds(30))) == 1;
+                    AND NOT EXISTS (
+                        SELECT 1 FROM shadow_chain_latest_eligible c
+                        WHERE c.scope = h.scope AND c.payload #>> '{carryEvidence,rateRef}' = 'mbdc:' || h.evidence_id
+                          AND (SELECT count(DISTINCT member.scope) FROM shadow_chain_latest_eligible member
+                               WHERE member.scope = ANY(?::text[]) AND member.policy_id = c.policy_id
+                                 AND (member.market_second, member.market_nano, member.knowledge_second, member.knowledge_nano)
+                                     = (c.market_second, c.market_nano, c.knowledge_second, c.knowledge_nano)
+                                 AND member.payload #>> '{payload,spotContext,observationId}'
+                                     = c.payload #>> '{payload,spotContext,observationId}') = ?
+                    )
+                """, sqlTime(now), scope, head.id(), sqlTime(now), sqlTime(now.minusSeconds(30)), scopeIds, scopeIds.length) == 1;
     }
 
     /** Called by the bounded admission listener, independently of Streams shard owners. */
     ChainCut bind(ChainCut cut) {
-        var head = read(key(cut.scope()), false);
-        return head == null ? cut : bind(cut, head);
+        String scope = key(cut.scope());
+        String mode = jdbc.query("SELECT reference_mode FROM shadow_scope_authority WHERE projected_scope = ?",
+                (rs, row) -> rs.getString(1), scope).stream().findFirst().orElse(null);
+        if ("UNMANAGED".equals(mode) && scopes.stream().noneMatch(item -> scopeName(item).equals(cut.scope()))) return cut;
+        if (!"MANAGED".equals(mode)) return null;
+        var head = read(scope, false);
+        return head == null ? null : bind(cut, head);
     }
 
     private ChainCut bind(ChainCut cut, Head head) {
@@ -265,7 +297,8 @@ final class ShadowReferenceRefresh implements AutoCloseable {
             Instant effective = rate.effectiveDate().atStartOfDay(MARKET_ZONE).toInstant();
             if (cut.marketCut().isBefore(effective)) return null;
             var carry = new ChainCut.Carry(rate.continuous(cut.knowledgeCut(), rateSeries, maxRateAge), assumption.yield(),
-                    "mbdc:" + head.id(), assumption.yieldRef(), effective, head.validUntil(), head.acquiredAt());
+                    "mbdc:" + head.id(), assumption.yieldRef(), effective, head.validUntil(), head.acquiredAt(),
+                    evidence.ivHistoryIdentity());
             return new ChainCut(cut.epoch(), cut.underlying(), cut.exchange(), cut.segment(), cut.expiry(), cut.marketCut(),
                     cut.knowledgeCut(), cut.deadline(), cut.generation(), carry, cut.scenarios(), cut.quantityEvidence(), null);
         } catch (IOException | IllegalArgumentException invalid) {
@@ -300,16 +333,29 @@ final class ShadowReferenceRefresh implements AutoCloseable {
                         && (entry.effectiveTo() == null || boundary.isBefore(entry.effectiveTo())))
                 .sorted(java.util.Comparator.comparing(e -> e.binding().canonicalId())).toList();
         if (expected.isEmpty() || expected.size() > 128) throw new IllegalArgumentException("Unsupported reference cohort bounds");
-        var specs = new ArrayList<JsonNode>();
-        for (var entry : expected) {
+        var specs = new java.util.TreeMap<UUID, JsonNode>();
+        var providers = expected.stream().collect(java.util.stream.Collectors.groupingBy(
+                entry -> entry.binding().provider(), java.util.TreeMap::new, java.util.stream.Collectors.toList()));
+        for (var provider : providers.entrySet()) {
             if (!clock.instant().isBefore(boundary.plus(lease))) throw new IllegalArgumentException("Reference polling deadline");
-            var b = entry.binding();
-            var specification = get("/api/v1/reference-data/contract-specs/{id}?provider={provider}&observedAsOf={at}",
-                    b.canonicalId(), b.provider().toUpperCase(Locale.ROOT), boundary);
-            checkSpecification(specification, b, boundary);
-            specs.add(specification);
+            var ids = provider.getValue().stream().map(entry -> entry.binding().canonicalId()).toList();
+            var response = readResponse(http.post().uri("/api/v1/reference-data/contract-specs/observed-batch")
+                    .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                    .body(Map.of("canonicalInstrumentIds", ids, "provider", provider.getKey().toUpperCase(Locale.ROOT),
+                            "observedAsOf", boundary.toString())), 192 * 1024);
+            if (!response.isArray() || response.size() != ids.size()) throw new IllegalArgumentException("Incomplete specification batch");
+            for (var specification : response) {
+                var id = UUID.fromString(specification.path("canonicalInstrumentId").asText());
+                if (!ids.contains(id) || specs.putIfAbsent(id, specification) != null) {
+                    throw new IllegalArgumentException("Ambiguous specification batch");
+                }
+            }
         }
-        return new Evidence(rate, List.copyOf(specs), expirySession, scope.carry());
+        for (var entry : expected) {
+            var b = entry.binding();
+            checkSpecification(specs.get(b.canonicalId()), b, boundary);
+        }
+        return new Evidence(rate, List.copyOf(specs.values()), expirySession, scope.carry());
     }
 
     static void checkSpecification(JsonNode spec, CanonicalObservation.Binding b, Instant boundary) {
@@ -328,11 +374,15 @@ final class ShadowReferenceRefresh implements AutoCloseable {
     }
 
     private JsonNode get(String path, Object... vars) throws IOException {
-        byte[] bytes = http.get().uri(path, vars).exchange((request, response) -> {
+        return readResponse(http.get().uri(path, vars), 32768);
+    }
+
+    private JsonNode readResponse(RestClient.RequestHeadersSpec<?> request, int maxBytes) throws IOException {
+        byte[] bytes = request.exchange((ignored, response) -> {
             if (!response.getStatusCode().is2xxSuccessful()) throw new IllegalArgumentException("MBDC evidence unavailable");
-            return response.getBody().readNBytes(32769);
+            return response.getBody().readNBytes(maxBytes + 1);
         });
-        if (bytes == null || bytes.length > 32768) throw new IllegalArgumentException("Reference response bounds");
+        if (bytes == null || bytes.length > maxBytes) throw new IllegalArgumentException("Reference response bounds");
         return json.readTree(bytes);
     }
 
@@ -357,7 +407,9 @@ final class ShadowReferenceRefresh implements AutoCloseable {
             String content = CutIdentity.hash(evidence);
             boolean unchanged = content.equals(previous.content()) && started.isBefore(previous.validUntil());
             String id = unchanged ? previous.id() : CutIdentity.hash(scope, content, acquired);
-            var document = json.valueToTree(evidence).toString();
+            var document = unchanged ? previous.document() : json.valueToTree(new Evidence(evidence.rate(),
+                    evidence.specifications(), evidence.expirySession(), evidence.assumption(),
+                    historyIdentity(previous, evidence, id))).toString();
             if (!unchanged) {
                 withdraw(scope, previous.id(), acquired, "REFERENCE_SUPERSEDED");
                 jdbc.update("""
@@ -372,6 +424,27 @@ final class ShadowReferenceRefresh implements AutoCloseable {
                     """, id, id, sqlTime(started), sqlTime(until), requested == null ? null : sqlTime(requested), scope);
             return new Head(id, content, started, unchanged ? previous.acquiredAt() : acquired, until, document, requested);
         });
+    }
+
+    private String historyIdentity(Head previous, Evidence next, String id) {
+        if (previous.document() == null) return "mbdc:" + id;
+        try {
+            var before = json.readValue(previous.document(), Evidence.class);
+            if (ordinaryProgression(before, next)) {
+                return before.ivHistoryIdentity() == null ? "mbdc:" + previous.id() : before.ivHistoryIdentity();
+            }
+            return "mbdc:" + id;
+        } catch (IOException invalid) {
+            throw new IllegalStateException("Cannot decode stored IV reference continuity", invalid);
+        }
+    }
+
+    static boolean ordinaryProgression(Evidence before, Evidence after) {
+        return after.rate().observationDate().isAfter(before.rate().observationDate())
+                && after.rate().effectiveDate().isAfter(before.rate().effectiveDate())
+                && after.specifications().equals(before.specifications())
+                && Objects.equals(after.expirySession(), before.expirySession())
+                && Objects.equals(after.assumption(), before.assumption());
     }
 
     private void withdraw(String scope, String id, Instant knownAt, String reason) {
@@ -441,7 +514,7 @@ final class ShadowReferenceRefresh implements AutoCloseable {
         return topics.observations() + "|" + scope;
     }
 
-    private static String scopeName(ChainCut.Automatic scope) {
+    static String scopeName(ChainCut.Automatic scope) {
         return scope.underlying() + "/" + scope.exchange() + "/" + scope.segment() + "/" + scope.expiry();
     }
 

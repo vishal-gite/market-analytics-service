@@ -43,11 +43,24 @@ class ShadowKafkaRuntimeTest {
         var plan = routing(1);
         var topics = ShadowTopology.Topics.from(namespace, plan.epoch());
         var cutTopics = ShadowTopology.CutTopics.from(namespace, plan.epoch());
-        var broker = new EmbeddedKafkaKraftBroker(1, 1, TICKS)
+        var broker = new EmbeddedKafkaKraftBroker(1, 2, TICKS)
                 .brokerProperties(Map.of("transaction.state.log.replication.factor", "1", "transaction.state.log.min.isr", "1",
                         "offsets.topic.replication.factor", "1", "group.initial.rebalance.delay.ms", "0",
                         "auto.create.topics.enable", "false"));
         var abortOnce = new java.util.concurrent.atomic.AtomicBoolean();
+        var oversized = new java.util.concurrent.atomic.AtomicBoolean();
+        var testCodec = JSON.copy().registerModule(new com.fasterxml.jackson.databind.module.SimpleModule()
+                .addSerializer(ChainCutAnalytics.Envelope.class, new com.fasterxml.jackson.databind.JsonSerializer<>() {
+                    @Override
+                    public void serialize(ChainCutAnalytics.Envelope value, com.fasterxml.jackson.core.JsonGenerator output,
+                                          com.fasterxml.jackson.databind.SerializerProvider serializers) throws java.io.IOException {
+                        if (value.revisionAuthority() != null && value.payload() != null && oversized.get()) {
+                            output.writeString("x".repeat(512 * 1024));
+                        } else {
+                            output.writeTree(JSON.valueToTree(value));
+                        }
+                    }
+                }));
         var metrics = new SimpleMeterRegistry() {
             @Override protected Counter newCounter(Meter.Id id) {
                 if (id.getName().equals("qfae.shadow.cut.work.lifecycle") && "COMPLETE".equals(id.getTag("disposition"))) {
@@ -72,7 +85,7 @@ class ShadowKafkaRuntimeTest {
             var expiry = EXPIRY.atTime(15, 30).atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant();
             var coordinator = new ChainCutCoordinator(new com.qfae.pricing.service.AlignedOptionValuation(
                     new com.qfae.pricing.iv.BrentImpliedVolatilitySolver(100, 1e-7, .0001, 5)));
-            var topology = new ShadowTopology(JSON, cutReferences(expiry), plan, topics, Clock.fixed(NOW, ZoneOffset.UTC),
+            var topology = new ShadowTopology(testCodec, cutReferences(expiry), plan, topics, Clock.fixed(NOW, ZoneOffset.UTC),
                     metrics, "private-cut-runtime-fixture", 8, Duration.ofMinutes(1)).buildCuts(cutTopics, coordinator, TICKS);
             var settings = new ShadowConfiguration.Settings(servers, namespace, state.resolve("fixture.json"),
                     state.resolve("cut-runtime"), true, 1, 8, Duration.ofMinutes(1), 4_294_967_296L, List.of(TICKS));
@@ -129,7 +142,7 @@ class ShadowKafkaRuntimeTest {
                             Serdes.ByteArray().deserializer(), Serdes.ByteArray().deserializer())) {
                         var proof = new BrokerCutAttestor(namespace + "-v1-" + plan.epoch(), ids, proofClock)
                                 .attest(admin, probe, cut, List.of(TICKS), topics);
-                        assertThat(proof.fences()).hasSize(4);
+                        assertThat(proof.fences()).hasSize(5);
                         byte[] request = JSON.writeValueAsBytes(cut.withPrefix(proof));
                         for (int i = 0; i < 2; i++) writer.send(new ProducerRecord<>(cutTopics.certified(), 0,
                                 NOW.toEpochMilli(), cut.scope(), request)).get();
@@ -149,9 +162,19 @@ class ShadowKafkaRuntimeTest {
                         assertThat(JSON.readTree(record.value()).path("eligibleForPointInTime").asBoolean()).isFalse();
                     }
                     runtime.stop();
+                    var applicationGroup = namespace + "-v1-" + plan.epoch();
+                    var usedInput = new TopicPartition(TICKS, 0);
+                    var unusedInput = new TopicPartition(TICKS, 1);
+                    var beforeRestart = admin.listConsumerGroupOffsets(applicationGroup)
+                            .partitionsToOffsetAndMetadata().get(5, TimeUnit.SECONDS);
+                    assertThat(beforeRestart).containsKey(usedInput).doesNotContainKey(unusedInput);
                     runtime.start();
                     await().atMost(Duration.ofSeconds(35)).until(() -> runtime.health().getStatus()
                             .equals(org.springframework.boot.actuate.health.Status.UP));
+                    var afterRestart = admin.listConsumerGroupOffsets(applicationGroup)
+                            .partitionsToOffsetAndMetadata().get(5, TimeUnit.SECONDS);
+                    assertThat(afterRestart.get(unusedInput).offset()).isZero();
+                    assertThat(afterRestart.get(usedInput).offset()).isEqualTo(beforeRestart.get(usedInput).offset());
                     reader.assign(List.of(destination, lifecycle, contracts));
                     reader.seekToBeginning(List.of(destination, lifecycle, contracts));
                     var received = new java.util.ArrayList<ChainCutAnalytics.Envelope>();
@@ -175,7 +198,7 @@ class ShadowKafkaRuntimeTest {
                     assertThat(chain.payload().observedOiPcr()).isEqualTo("0.5");
                     assertThat(chain.payload().coverage().eligible()).isEqualTo(2);
                     assertThat(chain.eligibleForPointInTime()).isTrue();
-                    assertThat(chain.payload().causalPrefix().fences()).hasSize(4);
+                    assertThat(chain.payload().causalPrefix().fences()).hasSize(5);
                     legs.values().stream().filter(ContractCutObservation::eligibleForPointInTime).forEach(leg -> {
                         assertThat(leg.chainEventId()).isEqualTo(chain.eventId());
                         assertThat(leg.supersedesChainEventId()).isEqualTo(initial.getFirst().eventId());
@@ -191,6 +214,44 @@ class ShadowKafkaRuntimeTest {
                     if (Boolean.getBoolean("qfae.chain.projection-test")) {
                         verifyCommittedContractProjection(servers, cutTopics, cut, chain, legs);
                     }
+                    var carry = new ChainCut.Carry(.04, 0, "mbdc:corrected-reference", "fixture-yield", START,
+                            NOW.plusSeconds(60), START);
+                    var claim = new ChainCut.RevisionAuthority(chain.eventId(), CutIdentity.hash("rate-correction"), NOW,
+                            ChainCut.RevisionAction.REPLACE);
+                    var replacementRequest = new ChainCut(cut.epoch(), SPOT, "NSE", "TEST", expiry, NOW, NOW,
+                            NOW.plusSeconds(20), "test", carry, List.of(), null, chain.payload().causalPrefix(), claim);
+                    var authorized = JSON.writeValueAsBytes(replacementRequest);
+                    writer.send(new ProducerRecord<>(cutTopics.certified(), 0, NOW.toEpochMilli(), cut.scope(), authorized)).get();
+                    await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+                        readRevisions(reader, cutTopics, received, legs);
+                        assertThat(received).hasSize(3);
+                        assertThat(legs).hasSize(6);
+                    });
+                    var replacement = received.getLast();
+                    assertThat(replacement.supersedesEventId()).isEqualTo(chain.eventId());
+                    assertThat(replacement.payload().coverage().eligible()).isEqualTo(chain.payload().coverage().eligible());
+                    assertThat(replacement.payload().legs().getFirst().premiums())
+                            .isNotEqualTo(chain.payload().legs().getFirst().premiums());
+                    var withdrawal = new ChainCut.RevisionAuthority(replacement.eventId(), CutIdentity.hash("revoked-reference"), NOW,
+                            ChainCut.RevisionAction.REPLACE);
+                    var revoke = new ChainCut(cut.epoch(), SPOT, "NSE", "TEST", expiry, NOW, NOW,
+                            NOW.plusSeconds(20), "test", carry, List.of(), null, chain.payload().causalPrefix(), withdrawal);
+                    oversized.set(true);
+                    writer.send(new ProducerRecord<>(cutTopics.certified(), 0, NOW.toEpochMilli(), cut.scope(),
+                            JSON.writeValueAsBytes(revoke))).get();
+                    writer.send(new ProducerRecord<>(cutTopics.certified(), 0, NOW.toEpochMilli(), cut.scope(), authorized)).get();
+                    await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+                        readRevisions(reader, cutTopics, received, legs);
+                        assertThat(received).hasSize(4);
+                        assertThat(legs).hasSize(8);
+                    });
+                    var invalidated = received.getLast();
+                    assertThat(invalidated.supersedesEventId()).isEqualTo(replacement.eventId());
+                    assertThat(invalidated.eligibleForPointInTime()).isFalse();
+                    assertThat(invalidated.payload()).isNull();
+                    assertThat(invalidated.reasons()).contains("REPLACEMENT_OUTPUT_UNAVAILABLE");
+                    assertThat(legs.values()).filteredOn(leg -> leg.chainEventId().equals(invalidated.eventId()))
+                            .extracting(ContractCutObservation::status).containsExactly("INVALIDATED", "INVALIDATED");
                 } finally {
                     runtime.stop();
                 }
@@ -198,6 +259,18 @@ class ShadowKafkaRuntimeTest {
         } finally {
             metrics.close();
             broker.destroy();
+        }
+    }
+
+    private static void readRevisions(KafkaConsumer<String, byte[]> reader, ShadowTopology.CutTopics topics,
+            List<ChainCutAnalytics.Envelope> chains, Map<UUID, ContractCutObservation> legs) throws java.io.IOException {
+        for (var record : reader.poll(Duration.ofMillis(150))) {
+            if (record.topic().equals(topics.observations())) {
+                chains.add(JSON.readValue(record.value(), ChainCutAnalytics.Envelope.class));
+            } else if (record.topic().equals(topics.contracts())) {
+                var leg = JSON.readValue(record.value(), ContractCutObservation.class);
+                assertThat(legs.put(leg.eventId(), leg)).isNull();
+            }
         }
     }
 
@@ -214,7 +287,7 @@ class ShadowKafkaRuntimeTest {
         for (String name : List.of("V7__shadow_chain_observations.sql", "V8__shadow_chain_supersession.sql",
                 "V9__shadow_chain_revision_views.sql",
                 "V10__shadow_chain_as_of_reads.sql", "V12__immutable_shadow_contract_observations.sql",
-                "V13__shadow_current_contract_expiry.sql", "V14__shadow_reference_authority.sql")) {
+                "V13__shadow_current_contract_expiry.sql", "V14__shadow_reference_authority.sql", "V16__shadow_scope_authority.sql")) {
             jdbc.execute(java.nio.file.Files.readString(Path.of("src/main/resources/db/migration", name)));
         }
         var transactions = new org.springframework.jdbc.datasource.DataSourceTransactionManager(source);
@@ -239,13 +312,15 @@ class ShadowKafkaRuntimeTest {
                 assertThat(legs.get(visible).eligibleForPointInTime()).isTrue();
                 var beforeExpiry = cut.expiry().minusNanos(1);
                 String status = "SELECT current_status FROM shadow_current_contract(?, ?, ?, ?, ?, ?, ?)";
-                assertThat(jdbc.queryForObject(status, String.class, topics.observations() + "|" + cut.scope(),
-                        chain.calculationConfigHash(), CALL, beforeExpiry.getEpochSecond(), beforeExpiry.getNano(),
-                        beforeExpiry.getEpochSecond(), beforeExpiry.getNano())).isEqualTo("ELIGIBLE");
-                assertThat(jdbc.queryForObject(status, String.class, topics.observations() + "|" + cut.scope(),
-                        chain.calculationConfigHash(), CALL, cut.expiry().getEpochSecond(), cut.expiry().getNano(),
-                        cut.expiry().getEpochSecond(), cut.expiry().getNano())).isEqualTo("EXPIRED");
                 String scope = topics.observations() + "|" + cut.scope();
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_chain_latest_eligible", Integer.class)).isZero();
+                jdbc.update("""
+                        INSERT INTO shadow_scope_authority(namespace, logical_scope, projected_scope, reference_mode)
+                        VALUES ('fixture', ?, ?, 'MANAGED')
+                        """, cut.scope(), scope);
+                assertThat(jdbc.queryForObject(status, String.class, scope, chain.calculationConfigHash(), CALL,
+                        beforeExpiry.getEpochSecond(), beforeExpiry.getNano(), beforeExpiry.getEpochSecond(),
+                        beforeExpiry.getNano())).isEqualTo("REFERENCE_OR_SCOPE_UNAVAILABLE");
                 jdbc.update("""
                         INSERT INTO shadow_reference_evidence(scope, evidence_id, content_id, acquired_at, evidence)
                         VALUES (?, 'fixture-rates', 'fixture', now(), '{}'::jsonb)
@@ -254,14 +329,23 @@ class ShadowKafkaRuntimeTest {
                         INSERT INTO shadow_reference_head(scope, evidence_id, status, valid_until)
                         VALUES (?, 'fixture-rates', 'AVAILABLE', now() + interval '1 minute')
                         """, scope);
+                assertThat(jdbc.queryForObject(status, String.class, topics.observations() + "|" + cut.scope(),
+                        chain.calculationConfigHash(), CALL, beforeExpiry.getEpochSecond(), beforeExpiry.getNano(),
+                        beforeExpiry.getEpochSecond(), beforeExpiry.getNano())).isEqualTo("ELIGIBLE");
+                assertThat(jdbc.queryForObject(status, String.class, topics.observations() + "|" + cut.scope(),
+                        chain.calculationConfigHash(), CALL, cut.expiry().getEpochSecond(), cut.expiry().getNano(),
+                        cut.expiry().getEpochSecond(), cut.expiry().getNano())).isEqualTo("EXPIRED");
                 assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_chain_latest_eligible", Integer.class)).isEqualTo(1);
+                jdbc.update("UPDATE shadow_scope_authority SET projected_scope = ? WHERE projected_scope = ?", "new-epoch|" + cut.scope(), scope);
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_chain_latest_eligible", Integer.class)).isZero();
+                jdbc.update("UPDATE shadow_scope_authority SET projected_scope = ? WHERE logical_scope = ?", scope, cut.scope());
                 jdbc.update("""
                         UPDATE shadow_reference_head SET evidence_id = NULL, valid_until = NULL,
                             status = 'REFERENCE_UNAVAILABLE' WHERE scope = ?
                         """, scope);
                 assertThat(jdbc.queryForObject(status, String.class, scope, chain.calculationConfigHash(), CALL,
                         beforeExpiry.getEpochSecond(), beforeExpiry.getNano(), beforeExpiry.getEpochSecond(),
-                        beforeExpiry.getNano())).isEqualTo("REFERENCE_UNAVAILABLE_OR_SUPERSEDED");
+                        beforeExpiry.getNano())).isEqualTo("REFERENCE_OR_SCOPE_UNAVAILABLE");
                 assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_chain_latest_eligible", Integer.class)).isZero();
                 assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_contract_observation", Integer.class)).isEqualTo(4);
                 contractListener.stop();

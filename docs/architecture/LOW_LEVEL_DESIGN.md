@@ -1,10 +1,16 @@
 # Service 2 low-level design
 
+## Certified chain authority
+
+The coordinator holds the retained exact-market head per scope and policy. It compares the authorized predecessor and evidence knowledge boundary before accepting a correction. The output keeps the authority digest and the immutable chain and contract predecessor event IDs. Successors can have a later knowledge boundary on the same market cut. Semantic revision hashing excludes the operational predecessor event ID. The applied SQL history is immutable, and the single-successor constraint prevents competing branches.
+
+Managed acquisition reads a bounded provider-qualified MBDC batch, with separate rate and expiry-session evidence. A valid newer observation and effective date with unchanged specifications, session and assumptions can keep its IV comparison history. Historical corrections, incompatibilities and withdrawn leases isolate the comparison history. Earlier sample replacement remains open.
+
 ## Managed reference processing
 
 `ShadowReferenceRefresh` uses the runtime's already parsed manifest and schedules one configured cohort per invocation on its own scheduler. It authenticates with the existing service token, enforces response, timeout and cohort limits, and uses an evidence lease with a transactional scope head. It refuses older rate or spec revisions and equal-authority conflicting content. Publishing a corrective request acquires a thirty-second SQL lease; the scope remains fenced while a matching eligible projection is missing. The same reference transaction records superseded or unavailable state and an immutable withdrawal intent, and the publisher retries by stable scope and evidence ID.
 
-`CausalCutControl.Admission` binds current reference evidence outside the Streams calculation and requires the acquisition time to precede the cut knowledge time. `ChainCutCoordinator` separates managed IV samples by reference ID in addition to calculation policy. Previously materialized comparisons retain their original payload. Reconstructing or replacing older affected samples remains open.
+`CausalCutControl.Admission` binds current reference evidence outside the Streams calculation and requires the acquisition time to precede the cut knowledge time. `ChainCutCoordinator` keys managed IV samples by reference-history identity and calculation policy. Previously materialized comparisons retain their original payload. Reconstructing or replacing older affected samples remains open.
 
 A reference-triggered request can share one exact cut with up to 16 configured compatible expiries of the same underlying, venue and cadence. A missing sibling is omitted from scheduling. Current term assembly still requires the complete requested expiry set.
 
@@ -14,7 +20,7 @@ A reference-triggered request can share one exact cut with up to 16 configured c
 
 `VolatilityCutWork` keeps a slot evidence vector in `live-volatility-revisions-v2`. The worker refuses regressions, incomparable replacements and identical repeats. It forwards the successor and updates the head within one Streams transaction. `ChainCutCoordinator` isolates live midpoint history by scope, contract and calculation policy, and `LiveIvHistory` withholds on conflicting immutable valuation content.
 
-`ChainCutCoordinator.prepare` assembles a bounded publication set from the final chain envelope. Contract predecessor IDs derive from the previous revision ID and expected member UUID. Encoding and size checks complete before forwarding. The coordinator's `LiveIvHistory` store holds at most the configured sample limit per contract in the immutable epoch catalog. SQL V10–V11 read existing immutable chains with explicit policy and temporal bounds. [Lifecycle contract](DATA_AND_EVENT_CONTRACTS.md#contract-lifecycle-and-as-of-reads)
+`ChainCutCoordinator.prepare` assembles a bounded publication set from the final chain envelope. The retained revision head supplies the actual predecessor event for each contract. Encoding and size checks complete before forwarding. The coordinator's `LiveIvHistory` store holds at most the configured sample limit per contract and retained history key. SQL V10–V12 read immutable chain and contract records with explicit policy and temporal bounds. [Lifecycle contract](DATA_AND_EVENT_CONTRACTS.md#contract-lifecycle-and-as-of-reads)
 
 The shadow cut worker emits a `ContractCutObservation` for each available leg after accepting a chain revision. The contract sink, chain sink and revision-head update run on the same Streams task. Partition keys and epoch-pinned topic IDs are explicit. Context fan-out serializes one immutable routed payload per input and forwards it with each shard's route key. The SQL projector remains a separate, bounded read-committed consumer. [Contract](DATA_AND_EVENT_CONTRACTS.md#contract-level-shadow-observations-and-revision-reads)
 
@@ -28,18 +34,28 @@ Shard tasks own dirty quote refresh slots and the selected intraday candle revis
 
 ```mermaid
 flowchart LR
+  M["MBDC normalized market observations"] --> S
+  Ref["MBDC authenticated batch, rate and calendar"] --> A["Managed reference evidence and lease"]
+  A --> R
   S["Transactional shard history"] --> C["CutCapture"]
-  R["Authorized cut command"] --> C
+  R["Automatic cut and broker prefix proof"] --> C
+  A --> D["PostgreSQL withdrawal intent"]
+  T["Certified correction with retained predecessor"] --> C
   C --> W["Private Kafka cut work by scope"]
   W --> K["ChainCutCoordinator worker"]
   K --> N["ChainCutAnalytics and existing kernels"]
-  N --> V["Private v2 chain output"]
-  V --> P["V7 immutable and latest SQL projections"]
+  N --> V["Kafka transaction: chain, contracts and state"]
+  K --> X["Compact withdrawal if replacement is unavailable"]
+  X --> V
+  V --> P["Read-committed immutable SQL projections"]
+  D --> Q["Current eligibility via V16 and reference lease"]
+  P --> Q
+  P --> H["Analytical as-of and observed-prefix queries"]
 ```
 
 `ReferenceSnapshot.cohort` selects an effective configured universe. `CutCapture` reads at most 32 option histories per participating shard and records the retained shard-topic position. That position does not prove original-source completeness. `ChainCutCoordinator.worker` uses durable pending, completion and prior valuation stores. It closes on observed shard contributions or timeout and flags incompatible duplicate captures. Capture and worker each commit offsets with that stage's records and state in Kafka Streams EOS v2. The private cut work stage isolates numerical calculation from quote admission.
 
-`ChainCutAnalytics.calculate` reuses aligned valuation, parity, IV, surface and microstructure. Bounded ATM scenarios and comparable prior/current ATM endpoints use `PremiumAttribution`. Cut capture is bounded by local contract count times retained quote history. Cohort reduction scans selected legs, followed by O(n log n) surface construction and ordering. Shadow tasks retain one small prior ATM valuation per manifest scope. Upstream causal barriers, automatic dependency scheduling and versioned correction invalidation remain incomplete.
+`ChainCutAnalytics.calculate` reuses aligned valuation, parity, IV, surface and microstructure. Bounded ATM scenarios and comparable prior/current ATM endpoints use `PremiumAttribution`. Cut capture is bounded by local contract count times retained quote history. Cohort reduction scans selected legs, followed by O(n log n) surface construction and ordering. Shadow tasks retain one small prior ATM valuation per manifest scope. The current coordinator supports a certified correction for a retained market cut and managed reference withdrawals. Historical candle recovery and dependency-specific IV sample replacement remain open.
 
 This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
 
@@ -74,7 +90,7 @@ flowchart LR
 
 `BlackScholesFormula.prepare` fixes model coordinate, discounted notionals and log-moneyness. `Prepared.price` is the scalar path for repeated volatility trials. `Prepared.evaluate` returns one price, limit/extrinsic semantics, a numerical status and an interior Greek vector. `BrentImpliedVolatilitySolver.solve` reuses prepared state during iteration. `AlignedOptionValuation` passes explicit valuation and knowledge cuts; it leaves topology scheduling and publication to their existing owners. Its raw output carries the original canonical observations, terms, formula version and distinct calibration and independent-volatility fields. Legacy pricing and Greek adapters use the shared pricing formula and preserve existing unit conventions.
 
-The reviewed option alignment entry point is `ShardHistory.alignOption`. It requires an otherwise aligned pair with the correct canonical underlying and a spot or matching-maturity future. It consumes explicit selections made with event and knowledge cuts. This is a pure input-validation seam. The topology has no live numerical consumer or coordinated chain-cut assembler. [Review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review)
+The reviewed option alignment entry point is `ShardHistory.alignOption`. It requires an otherwise aligned pair with the correct canonical underlying and a spot or matching-maturity future. It consumes explicit selections made with event and knowledge cuts. The live shadow chain worker reuses this input-validation seam for aligned valuations. [Review dispositions](../11-roadmap/EXECUTION_TRACKER.md#prompt-51-independent-review)
 
 ## Current Batch 1 shadow implementation
 

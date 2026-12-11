@@ -1,5 +1,23 @@
 # Execution tracker
 
+## Prompt 10.1-R2C correctness remediation
+
+Starting revisions QFAE eee7b843f49919038cdd9cb43c009001bd840d9a and MBDC d6d4048bffe0fe7ca4aff3ae6ac228c51397ec5f.
+
+Compatible published producer revision `a7f5380f9b12198c478832cc3dfe7bd8703013e2` supplies the authenticated bounded batch and working risk-free-rate serialization.
+
+| Findings | Implemented change and boundary |
+| --- | --- |
+| R2C-01 to 03 | Certified predecessor-anchored internal corrections and compact chain/contract withdrawals. Missing predecessors outside the retained correction window are unresolved. |
+| R2C-04, 05, 10 | V16 active scope registration and managed missing-state gate. Changed pinned specs have an explicit fail-closed transition; no automatic canonical remapping. |
+| R2C-06 | Ordinary verified rate progression can preserve IV comparison samples. Invalidated epochs and reference regimes are isolated; revaluation of prior samples remains open. |
+| R2C-07, 08 | Retained candle sequencing remains protected. Durable missing-prefix recovery and daily predecessor integration remain open. |
+| R2C-09, 11 | Scope-group retry checks projected exact-cut completion. The running two-expiry fixture returned two V15 rows after establishing exact ATM coverage and returned no rows when ATM coverage was absent. The bounded batch covered 84 and 128 contracts in PostgreSQL. Multi-cohort lease qualification remains open. |
+| R2C-12, 13 | Semantic identity and point-in-time checks extend the existing isolated transaction, restoration and source fencing fixtures. The verified-empty input check preserves committed positions and strict no-reset recovery. Comprehensive failure and historical replay qualification remain open. |
+| R2C-14, 15 | Running application acceptance generated automatic CE/PE and chain revisions from controlled MBDC-serialized spot, futures and option inputs. A validated MBDC rate revision generated two durable withdrawals and automatic successor valuations in PostgreSQL. Full historical predecessor, IV replacement, and operational recovery coverage remain open. |
+
+See the [certified correction contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#certified-analytical-correction-and-current-epoch).
+
 ## Prompt 10.1-R2B managed reference remediation
 
 Starting revisions MBDC `c090ece2df5e97145259a3e35881950c0b14abdc` and QFAE `0f2c56cb52b3d927956ab661cd885882c6c65bc1`. The compatible, published MBDC regression revision is `d6d4048bffe0fe7ca4aff3ae6ac228c51397ec5f`.

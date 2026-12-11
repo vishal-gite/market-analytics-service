@@ -37,6 +37,9 @@ final class CutIdentity {
                          Object result, String completeness, Object reasons) {
         ObjectNode determinants = JSON.valueToTree(cut);
         determinants.remove(Arrays.asList("deadline", "epoch", "prefix"));
+        if (cut.carry().ivHistoryReference() == null) ((ObjectNode) determinants.path("carry")).remove("ivHistoryReference");
+        if (cut.revisionAuthority() == null) determinants.remove("revisionAuthority");
+        else ((ObjectNode) determinants.path("revisionAuthority")).remove("predecessorEvent");
         ObjectNode payload = result == null ? null : JSON.valueToTree(result);
         if (payload != null) payload.remove(Arrays.asList("observedShardPositions", "causalPrefix"));
         return id("chain-revision-v2", logicalKey, config, determinants, payload, completeness, reasons);

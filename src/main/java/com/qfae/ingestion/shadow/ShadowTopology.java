@@ -715,27 +715,41 @@ final class ShadowTopology {
             var now = clock.instant();
             var partition = context().recordMetadata().orElseThrow().partition();
             boolean certified = cutTopics.certified().equals(context().recordMetadata().orElseThrow().topic());
-            if (certified != (cut.prefix() != null) || !certified && record.value().length > 4096) {
+            if (certified != (cut.prefix() != null) || !certified && (cut.revisionAuthority() != null || record.value().length > 4096)) {
                 lifecycle(cut, "REJECTED", "UNTRUSTED_PREFIX", record.timestamp());
                 return;
             }
             boolean dispatch = cut.scope().equals(record.key());
+            boolean expired = now.isAfter(cut.deadline());
             if ((!dispatch && (shard == null || plan.placements().get(shard) != partition
                     || !cut.underlying().equals(shard.underlyingId()))) || !cut.epoch().equals(plan.epoch())
-                    || !cut.generation().equals(references.generation()) || now.isAfter(cut.deadline())
+                    || !cut.generation().equals(references.generation()) || expired && !(dispatch && cut.revisionAuthority() != null)
                     || now.isBefore(cut.knowledgeCut())) {
                 lifecycle(cut, now.isAfter(cut.deadline()) ? "EXPIRED" : "REJECTED", "COMMAND_SCOPE_OR_TIME", record.timestamp());
+                return;
+            }
+            if (dispatch && cut.revisionAuthority() != null
+                    && (expired || cut.revisionAuthority().action() == ChainCut.RevisionAction.WITHDRAW)) {
+                forwardWithdrawal(cut, record.timestamp());
                 return;
             }
             var options = references.cohort(cut, Product.OPTION);
             if (options.isEmpty() || options.size() > 256
                     || options.stream().map(Binding::canonicalId).distinct().count() != options.size()) {
+                if (dispatch && cut.revisionAuthority() != null) {
+                    forwardWithdrawal(cut, record.timestamp());
+                    return;
+                }
                 lifecycle(cut, "REJECTED", "COHORT_UNAVAILABLE", record.timestamp());
                 return;
             }
             var byRoute = options.stream().collect(Collectors.groupingBy(binding -> plan.route(plan.optionShard(binding))));
             int expectedCalls = (int) options.stream().filter(binding -> binding.side() == Side.CE).count();
             if (byRoute.size() > 64 || byRoute.values().stream().anyMatch(values -> values.size() > 32)) {
+                if (dispatch && cut.revisionAuthority() != null) {
+                    forwardWithdrawal(cut, record.timestamp());
+                    return;
+                }
                 lifecycle(cut, "REJECTED", "COHORT_SIZE", record.timestamp());
                 return;
             }
@@ -786,6 +800,11 @@ final class ShadowTopology {
                     options.stream().map(Binding::canonicalId).toList(), selected, contextSpot, contextFutures, baselines,
                     prefix == null ? 0 : prefix, expectedCalls);
             context().forward(new Record<>(cut.scope(), encode(capture), record.timestamp()), "cut-work-v1");
+        }
+
+        private void forwardWithdrawal(ChainCut cut, long timestamp) {
+            var work = new ChainCut.Capture(cut, null, List.of(), List.of(), List.of(), null, List.of(), List.of(), 0, 0);
+            context().forward(new Record<>(cut.scope(), encode(work), timestamp), "cut-work-v1");
         }
 
         private CanonicalObservation select(ChainCut cut, String route, Binding binding, KeyValueStore<String, byte[]> quotes) {

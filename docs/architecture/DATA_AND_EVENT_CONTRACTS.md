@@ -1,5 +1,13 @@
 # Data and event contracts
 
+## Certified analytical correction and current epoch
+
+A private certified command can carry a RevisionAuthority with a predecessor chain event ID, a SHA-256 digest of independently verified dependency evidence, its earliest knowledge instant and a REPLACE or WITHDRAW action. Only a separately authorized writer to the certified input may assert internal correction authority. Ordinary request and admission topics reject the statement. Broker source fencing is independently required. The cut worker validates that the referenced event is the current retained head for the same market cut, scope and policy. A conflicting or stale predecessor cannot select a branch, and ordinary same-market refresh cannot reactivate an authoritative withdrawal.
+
+The chain and per-contract revisions publish in the existing Kafka transaction. Invalid inputs, deadlines and oversized outputs with a verified predecessor use a bounded compact withdrawal. If the compact record itself cannot be serialized or committed, the input transaction fails and remains replayable. SQL can observe the invalidation only after its chain projection catches up. Downstream readers should check their own committed prefix and current SQL epoch status. The authority applies to one market cut and does not establish that a different future-market cut is a revision of that observation.
+
+V16 requires an explicit active registration for a current scope. An unregistered or inactive epoch or a missing managed head is ineligible. An approved unmanaged scope can use its pinned carry. Historical analytical and observed-prefix reads retain their own boundary semantics.
+
 ## Managed reference eligibility and withdrawal
 
 For opt-in automatic NSE derivatives cohorts, QFAE acquires the recorded MBDC option specifications, a validated INR rate with explicitly continuous compounding, and the expiry session. A lot, tick, token or session mismatch with the pinned cohort withholds eligibility. QFAE records observed upstream timestamps separately from its local acquisition boundary in V14. The live point-in-time cutoff must be at or after the local acquisition. This is evidence of QFAE acquisition, while exact consumer receipt remains unknown.

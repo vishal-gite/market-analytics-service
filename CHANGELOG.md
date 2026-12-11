@@ -1,5 +1,11 @@
 # Changelog
 
+## Certified analytical correction and current scope authority
+
+- Accept predecessor-anchored corrections from the private certified control path and publish compact authoritative withdrawals when replacement output cannot be emitted.
+- Enforce explicit active scope registration before exposing current SQL eligibility. Use bounded MBDC specification batches and preserve IV history across verified ordinary rate progression.
+- Keep compatible sibling requests pending until their projected cuts agree.
+
 ## Managed reference authority
 
 - Repair PostgreSQL lease acknowledgement and retry timestamp bindings.

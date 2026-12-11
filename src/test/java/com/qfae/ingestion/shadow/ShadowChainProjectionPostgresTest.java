@@ -96,9 +96,38 @@ class ShadowChainProjectionPostgresTest {
             int benchmark = Integer.getInteger("qfae.chain.projection-benchmark-count", 0);
             if (benchmark != 0) measureProjection(jdbc, transaction, topic, scope, instrument, expires, cut, benchmark);
             verifyTermStructure(jdbc, topic.replace(".v2-chain", "-term.v2-chain"), instrument, cut, expires);
+            verifyLaterKnowledgeWithdrawal(jdbc, transaction, topic, cut, expires);
         } finally {
             source.destroy();
         }
+    }
+
+    private static void verifyLaterKnowledgeWithdrawal(JdbcTemplate jdbc, TransactionTemplate transaction, String topic,
+                                                        Instant marketCut, Instant expiry) throws Exception {
+        var json = ShadowFoundationTest.JSON;
+        var instrument = new UUID(10, 10);
+        String scope = instrument + "/NSE/TEST/" + expiry;
+        var predecessor = new UUID(10, 11);
+        var sameMarket = json.readTree(envelope(predecessor, instrument, expiry, marketCut, marketCut.plusSeconds(1)));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) sameMarket).put("topologyEpoch", "epoch");
+        var laterKnowledge = marketCut.plusSeconds(2);
+        var invalidated = new UUID(10, 12);
+        var next = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
+                envelope(invalidated, instrument, expiry, marketCut, laterKnowledge.plusSeconds(1)));
+        next.put("topologyEpoch", "epoch").put("knowledgeCut", laterKnowledge.toString()).putNull("payload");
+        next.put("logicalKey", "same-market-later-knowledge").put("supersedesEventId", predecessor.toString());
+        next.set("revisionAuthority", json.valueToTree(new ChainCut.RevisionAuthority(predecessor,
+                CutIdentity.hash("invalidated-input"), laterKnowledge, ChainCut.RevisionAction.WITHDRAW)));
+        transaction.executeWithoutResult(status -> {
+            ShadowChainProjection.materialize(jdbc, json, topic, scope, sameMarket.toString());
+            ShadowChainProjection.materialize(jdbc, json, topic, scope, next.toString());
+            ShadowChainProjection.materialize(jdbc, json, topic, scope, next.toString());
+        });
+        String query = "SELECT event_id FROM shadow_chain_as_of(?, ?, ?, ?, ?, ?)";
+        assertEquals(predecessor, jdbc.queryForObject(query, UUID.class, topic + "|" + scope, "fixture-config",
+                marketCut.getEpochSecond(), marketCut.getNano(), marketCut.getEpochSecond(), marketCut.getNano()));
+        assertEquals(invalidated, jdbc.queryForObject(query, UUID.class, topic + "|" + scope, "fixture-config",
+                marketCut.getEpochSecond(), marketCut.getNano(), laterKnowledge.getEpochSecond(), laterKnowledge.getNano()));
     }
 
     private static void verifyImmutableContractProjection(JdbcTemplate jdbc, TransactionTemplate transaction, String topic,

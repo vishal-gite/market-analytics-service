@@ -1,5 +1,11 @@
 # Testing and operational acceptance
 
+## R2C transactional correction checks
+
+The isolated Kafka chain test exercises certified equal-coverage replacement, an oversized authorized replacement that commits a compact withdrawal, and redelivery of the old authority. The PostgreSQL test verifies a later-knowledge withdrawal of the same market cut while preserving the prior as-of selection. The managed query test verifies missing registrations, missing reference heads and an epoch transition with stale previous state.
+
+The running-app fixture exercises the actual MBDC rate, calendar and bounded specification endpoints and uses the production MBDC tick DTO and serializer with synthetic prices. QFAE independently attests the Kafka prefix, schedules both configured expiries and projects immutable chain and contract output in TimescaleDB. A real MBDC rate import makes the old managed evidence ineligible, publishes withdrawals and causes successor valuations. This fixture uses isolated infrastructure and no broker session.
+
 ## Managed reference regression
 
 `ShadowReferenceRefreshTest` covers units, source revision ordering and same-authority conflict. The isolated test exercises authenticated REST-shaped input, persisted reference authority, an actual Kafka admission request, controlled rate revision, withdrawal, and reference outage. Separate Kafka/SQL coverage verifies that withdrawing the reference withholds current eligibility while immutable records remain. `ShadowChainProjectionPostgresTest` verifies same-cut cross-expiry assembly with maturity-specific rate references and withholds an invalidated slice. The legacy PostgreSQL opt-ins run the trigger fixture in isolated schemas and exercise real outbox failure/retry and acknowledgement fencing.

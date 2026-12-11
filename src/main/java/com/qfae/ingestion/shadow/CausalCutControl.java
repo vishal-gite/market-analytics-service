@@ -75,7 +75,8 @@ class CausalCutControl {
             String epoch = runtime.plan().epoch();
             topics = ShadowTopology.CutTopics.from(settings.namespace(), epoch);
             String brokers = settings.bootstrapServers();
-            admin = Admin.create(Map.of("bootstrap.servers", brokers, "default.api.timeout.ms", 2000));
+            admin = Admin.create(Map.of("bootstrap.servers", brokers,
+                    "request.timeout.ms", 2000, "default.api.timeout.ms", 2000));
             reader = new KafkaConsumer<>(Map.of("bootstrap.servers", brokers, "isolation.level", "read_committed",
                     "enable.auto.commit", false, "auto.offset.reset", "none", "max.poll.records", 64,
                     "fetch.max.bytes", 262144, "max.partition.fetch.bytes", 131072),
@@ -95,7 +96,7 @@ class CausalCutControl {
                 } catch (java.io.IOException | IllegalArgumentException malformed) {
                     cut = null;
                 }
-                if (cut == null || cut.prefix() != null || !cut.scope().equals(record.key())
+                if (cut == null || cut.prefix() != null || cut.revisionAuthority() != null || !cut.scope().equals(record.key())
                         || !cut.epoch().equals(runtime.plan().epoch())) {
                     send(topics.requests(), record.key(), new byte[0]);
                     return;

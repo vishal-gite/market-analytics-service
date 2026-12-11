@@ -11,7 +11,28 @@ import java.util.UUID;
 /** Private capture contract. Source references are observations, not upstream completeness certificates. */
 record ChainCut(String epoch, UUID underlying, String exchange, String segment, Instant expiry,
                 Instant marketCut, Instant knowledgeCut, Instant deadline, String generation,
-                Carry carry, List<Shock> scenarios, QuantityEvidence quantityEvidence, CausalPrefix prefix) {
+                Carry carry, List<Shock> scenarios, QuantityEvidence quantityEvidence, CausalPrefix prefix,
+                RevisionAuthority revisionAuthority) {
+    enum RevisionAction { REPLACE, WITHDRAW }
+
+    /** Statement from the privileged certified control path. It never represents a broker quote retraction. */
+    record RevisionAuthority(UUID predecessorEvent, String evidenceId, Instant knownAt, RevisionAction action) {
+        RevisionAuthority {
+            Objects.requireNonNull(predecessorEvent);
+            Objects.requireNonNull(knownAt);
+            Objects.requireNonNull(action);
+            if (evidenceId == null || !evidenceId.matches("[a-f0-9]{64}")) {
+                throw new IllegalArgumentException("An immutable dependency evidence digest is required");
+            }
+        }
+    }
+
+    ChainCut(String epoch, UUID underlying, String exchange, String segment, Instant expiry,
+             Instant marketCut, Instant knowledgeCut, Instant deadline, String generation, Carry carry,
+             List<Shock> scenarios, QuantityEvidence quantityEvidence, CausalPrefix prefix) {
+        this(epoch, underlying, exchange, segment, expiry, marketCut, knowledgeCut, deadline, generation,
+                carry, scenarios, quantityEvidence, prefix, null);
+    }
     ChainCut(String epoch, UUID underlying, String exchange, String segment, Instant expiry,
              Instant marketCut, Instant knowledgeCut, Instant deadline, String generation, Carry carry) {
         this(epoch, underlying, exchange, segment, expiry, marketCut, knowledgeCut, deadline, generation, carry,
@@ -25,7 +46,8 @@ record ChainCut(String epoch, UUID underlying, String exchange, String segment, 
         if (epoch == null || !epoch.matches("[a-z0-9-]{1,24}") || !named(exchange) || !named(segment)
                 || !named(generation) || expiry == null || marketCut == null || knowledgeCut == null || deadline == null
                 || !marketCut.isBefore(expiry) || knowledgeCut.isBefore(marketCut) || deadline.isBefore(knowledgeCut)
-                || Duration.between(marketCut, deadline).compareTo(Duration.ofMinutes(1)) > 0
+                || Duration.between(marketCut, deadline).compareTo(Duration.ofMinutes(revisionAuthority == null ? 1 : 5)) > 0
+                || revisionAuthority != null && revisionAuthority.knownAt().isAfter(knowledgeCut)
                 || !carry.knownAndStarted(marketCut, knowledgeCut) || scenarios.size() > 8
                 || quantityEvidence != null && !quantityEvidence.appliesAt(marketCut, knowledgeCut)
                 || prefix != null && !prefix.knowledgeCut().equals(knowledgeCut)) {
@@ -35,7 +57,7 @@ record ChainCut(String epoch, UUID underlying, String exchange, String segment, 
 
     ChainCut withPrefix(CausalPrefix evidence) {
         return new ChainCut(epoch, underlying, exchange, segment, expiry, marketCut, knowledgeCut, deadline, generation,
-                carry, scenarios, quantityEvidence, evidence);
+                carry, scenarios, quantityEvidence, evidence, revisionAuthority);
     }
 
     record Automatic(UUID underlying, String exchange, String segment, Instant expiry, Carry carry,
@@ -54,6 +76,10 @@ record ChainCut(String epoch, UUID underlying, String exchange, String segment, 
     }
 
     UUID id() {
+        if (revisionAuthority != null) {
+            return CutIdentity.id("chain-authority-request-v1", epoch, scope(), marketCut, knowledgeCut,
+                    generation, carry, scenarios, quantityEvidence, revisionAuthority);
+        }
         return CutIdentity.id("chain-cut-request-v2", epoch, underlying, exchange, segment, expiry,
                 marketCut, knowledgeCut, deadline, generation, carry, scenarios, quantityEvidence);
     }
@@ -63,7 +89,12 @@ record ChainCut(String epoch, UUID underlying, String exchange, String segment, 
     }
 
     record Carry(double rate, double yield, String rateRef, String yieldRef, Instant effectiveFrom,
-                 Instant effectiveTo, Instant knownAt) {
+                 Instant effectiveTo, Instant knownAt, String ivHistoryReference) {
+        Carry(double rate, double yield, String rateRef, String yieldRef, Instant effectiveFrom,
+              Instant effectiveTo, Instant knownAt) {
+            this(rate, yield, rateRef, yieldRef, effectiveFrom, effectiveTo, knownAt, null);
+        }
+
         boolean appliesAt(Instant market, Instant knowledge) {
             return knownAndStarted(market, knowledge) && market.isBefore(effectiveTo);
         }

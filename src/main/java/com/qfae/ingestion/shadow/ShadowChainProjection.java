@@ -160,12 +160,26 @@ class ShadowChainProjection {
         int knowledgeNano = event.knowledgeCut().getNano();
         String scope = topic + "|" + key;
         var supersedes = event.supersedesEventId();
-        if (supersedes != null && (supersedes.equals(event.eventId()) || !Boolean.TRUE.equals(jdbc.queryForObject("""
+        var authority = event.revisionAuthority();
+        if (authority != null && (supersedes == null || !supersedes.equals(authority.predecessorEvent())
+                || authority.knownAt().isAfter(event.knowledgeCut())
+                || authority.action() == ChainCut.RevisionAction.WITHDRAW && event.payload() != null)) {
+            throw new IllegalStateException("Invalid analytical authority");
+        }
+        if (supersedes != null && (supersedes.equals(event.eventId()) || !(authority == null
+                ? Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM shadow_chain_observation WHERE event_id = ? AND scope = ?
                    AND payload ->> 'logicalKey' = ? AND payload ->> 'calculationConfigHash' = ?
                    AND (market_second, market_nano, knowledge_second, knowledge_nano) = (?, ?, ?, ?))
                 """, Boolean.class, supersedes, scope, event.logicalKey(), event.calculationConfigHash(),
-                market, marketNano, knowledge, knowledgeNano)))) {
+                market, marketNano, knowledge, knowledgeNano))
+                : Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM shadow_chain_observation WHERE event_id = ? AND scope = ?
+                   AND payload ->> 'calculationConfigHash' = ? AND payload ->> 'topologyEpoch' = ?
+                   AND (market_second, market_nano) = (?, ?)
+                   AND (knowledge_second, knowledge_nano) <= (?, ?))
+                """, Boolean.class, supersedes, scope, event.calculationConfigHash(), event.topologyEpoch(),
+                market, marketNano, authority.knownAt().getEpochSecond(), authority.knownAt().getNano()))))) {
             throw new IllegalStateException("Invalid chain supersession lineage");
         }
         int inserted = jdbc.update("""

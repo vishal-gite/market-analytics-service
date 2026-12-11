@@ -23,7 +23,9 @@ record ContractCutObservation(int schemaVersion, String eventType, UUID eventId,
                 ivHistory == null ? null : ivHistory.evidenceId());
         boolean eligible = leg != null && chain.eligibleForPointInTime();
         boolean removed = chain.expectedContracts() != null && !chain.expectedContracts().contains(contractId);
-        String status = removed ? "WITHDRAWN_FROM_SCOPE" : eligible ? "ELIGIBLE" : summary == null ? "UNAVAILABLE"
+        String status = removed ? "WITHDRAWN_FROM_SCOPE" : eligible ? "ELIGIBLE"
+                : chain.reasons() != null && chain.reasons().contains("AUTHORITATIVE_INVALIDATION") ? "INVALIDATED"
+                : summary == null ? "UNAVAILABLE"
                 : leg == null ? "MISSING_OBSERVATION" : "INELIGIBLE";
         return new ContractCutObservation(2, "CONTRACT_ANALYTICS", eventId(topic, revision),
                 "CONTRACT_ANALYTICS/LIVE/" + contractId + "/" + chain.cutoffAt() + "/" + chain.knowledgeCut(),
