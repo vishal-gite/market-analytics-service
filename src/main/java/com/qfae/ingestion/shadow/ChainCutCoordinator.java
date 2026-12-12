@@ -26,7 +26,10 @@ final class ChainCutCoordinator {
     static final String FINISHED = "finished-cuts-v1";
     static final String PRIOR = "prior-chain-valuation-v1";
     static final String REVISIONS = "live-chain-revision-heads-v2";
+    static final String REFERENCE_REVISION_HEADER = "qfae-reference-revision-v1";
     private static final int MAX_ACTIVE = 16;
+    private static final int MAX_RETAINED_REPLACEMENTS = 32;
+    private static final int MAX_REPLAY_BYTES = 256 * 1024;
     private final ChainCutAnalytics analytics;
     private final LiveIvHistory.Policy historyPolicy;
 
@@ -40,11 +43,45 @@ final class ChainCutCoordinator {
     }
 
     record Pending(ChainCut cut, List<String> expected, List<UUID> contracts,
-                   TreeMap<String, ChainCut.Capture> captures, boolean conflict, int expectedCalls) {}
+                   TreeMap<String, ChainCut.Capture> captures, boolean conflict, int expectedCalls,
+                   CausalPrefix retainedPrefix) {
+        Pending(ChainCut cut, List<String> expected, List<UUID> contracts, TreeMap<String, ChainCut.Capture> captures,
+                boolean conflict, int expectedCalls) {
+            this(cut, expected, contracts, captures, conflict, expectedCalls, null);
+        }
+    }
+
+    record ReferenceRevision(String epoch, String previousRateReference, String previousHistoryReference,
+                             Instant knownAt, ChainCut.Carry replacement, List<String> equivalentRateReferences) {
+        ReferenceRevision(String epoch, String previousRateReference, String previousHistoryReference,
+                          Instant knownAt, ChainCut.Carry replacement) {
+            this(epoch, previousRateReference, previousHistoryReference, knownAt, replacement, List.of());
+        }
+
+        ReferenceRevision {
+            equivalentRateReferences = equivalentRateReferences == null ? List.of() : List.copyOf(equivalentRateReferences);
+            if (epoch == null || previousRateReference == null || !previousRateReference.matches("mbdc:[a-f0-9]{64}")
+                    || previousHistoryReference == null || !previousHistoryReference.matches("mbdc:[a-f0-9]{64}")
+                    || equivalentRateReferences.size() > MAX_RETAINED_REPLACEMENTS || equivalentRateReferences.stream()
+                            .anyMatch(value -> !value.matches("mbdc:[a-f0-9]{64}"))
+                    || knownAt == null || replacement != null && (!knownAt.equals(replacement.knownAt())
+                        || !replacement.rateRef().matches("mbdc:[a-f0-9]{64}")
+                        || previousRateReference.equals(replacement.rateRef())
+                        || !replacement.rateRef().equals(replacement.ivHistoryReference()))) {
+                throw new IllegalArgumentException("Invalid managed reference correction");
+            }
+        }
+
+        boolean affects(String rateReference) {
+            return previousRateReference.equals(rateReference) || equivalentRateReferences.contains(rateReference);
+        }
+    }
+
+    record Replay(Pending input, ChainCutAnalytics.Prior baseline, UUID eventId, String policy) {}
     record RevisionHead(UUID eventId, Map<UUID, UUID> contractEvents, boolean eligible, boolean fenced, int observed, int usable,
-                        Instant knowledgeCut, String authorityEvidence) {
+                        Instant knowledgeCut, String authorityEvidence, UUID authorityRequest) {
         RevisionHead(UUID eventId, Map<UUID, UUID> contractEvents, boolean eligible, boolean fenced, int observed, int usable) {
-            this(eventId, contractEvents, eligible, fenced, observed, usable, null, null);
+            this(eventId, contractEvents, eligible, fenced, observed, usable, null, null, null);
         }
 
         boolean authoritative() { return authorityEvidence != null; }
@@ -90,6 +127,14 @@ final class ChainCutCoordinator {
                     lifecycle(null, "REJECTED", "CAPTURE_SIZE", record.timestamp());
                     return;
                 }
+                if (record.headers().lastHeader(REFERENCE_REVISION_HEADER) != null) {
+                    try {
+                        reconcileReference(record.key(), json.readValue(record.value(), ReferenceRevision.class));
+                    } catch (IOException invalid) {
+                        lifecycle(null, "REJECTED", "REFERENCE_REVISION_ENCODING", record.timestamp());
+                    }
+                    return;
+                }
                 ChainCut.Capture part;
                 try {
                     part = json.readValue(record.value(), ChainCut.Capture.class);
@@ -126,7 +171,7 @@ final class ChainCutCoordinator {
                         part.expectedContracts(), new TreeMap<>(), false, part.expectedCalls()) : decode(stored, Pending.class);
                 var captures = previous.captures();
                 boolean conflict = previous.conflict()
-                        || cut.revisionAuthority() == null && !previous.cut().withPrefix(null).equals(cut.withPrefix(null))
+                        || !previous.cut().withPrefix(null).equals(cut.withPrefix(null))
                         || !previous.expected().equals(part.requiredRoutes()) || !previous.contracts().equals(part.expectedContracts())
                         || previous.expectedCalls() != part.expectedCalls();
                 if (!conflict && previous.cut().prefix() != null && (cut.prefix() == null
@@ -206,15 +251,38 @@ final class ChainCutCoordinator {
             }
 
             private void publish(String key, Pending active, long now) {
+                var stored = prior.get(active.cut().scope());
+                var liveBaseline = stored == null ? null : decode(stored, ChainCutAnalytics.Prior.class);
+                var baseline = liveBaseline;
+                if (baseline != null && baseline.carry() != null
+                        && !historyReference(baseline.carry()).equals(historyReference(active.cut().carry()))) baseline = null;
+                var cut = active.cut();
+                var claim = cut.revisionAuthority();
+                if (claim != null) {
+                    var original = revisions.fetch("replay/" + cut.scope(), cut.marketCut().toEpochMilli());
+                    if (original != null) {
+                        var replay = decode(original, Replay.class);
+                        if (replay.eventId().equals(claim.predecessorEvent())) baseline = replay.baseline();
+                    }
+                }
+                var next = publish(key, active, now, baseline, liveBaseline, false);
+                if (claim != null) {
+                    var accepted = revisions.fetch(authorityKey(cut, analytics.policyId()), cut.marketCut().toEpochMilli());
+                    if (accepted != null && cut.id().equals(decode(accepted, RevisionHead.class).authorityRequest())) {
+                        repairAttribution(cut, claim.predecessorEvent(), next, now);
+                    }
+                }
+            }
+
+            private ChainCutAnalytics.Prior publish(String key, Pending active, long now,
+                    ChainCutAnalytics.Prior baseline, ChainCutAnalytics.Prior liveBaseline, boolean retainedReplay) {
                 var cut = active.cut();
                 String scope = cut.scope();
                 ChainCutAnalytics.Calculation calculation;
                 try {
-                    byte[] earlier = prior.get(scope);
                     var starting = io.micrometer.core.instrument.Timer.start(metrics);
                     try {
-                        calculation = analytics.calculate(active, clock.instant(), earlier == null ? null
-                                : decode(earlier, ChainCutAnalytics.Prior.class), outputTopic);
+                        calculation = analytics.calculate(active, clock.instant(), baseline, outputTopic);
                     } finally {
                         starting.stop(metrics.timer("qfae.shadow.cut.calculate"));
                     }
@@ -225,29 +293,36 @@ final class ChainCutCoordinator {
                 var event = calculation.event();
                 String revisionKey = event.logicalKey() + "/" + event.calculationConfigHash();
                 long revisionTime = event.knowledgeCut().toEpochMilli();
-                String authorityKey = "authority/" + scope + "/" + cut.marketCut() + "/" + event.calculationConfigHash();
+                String authorityKey = authorityKey(cut, event.calculationConfigHash());
                 long marketTime = cut.marketCut().toEpochMilli();
                 byte[] authorityBytes = revisions.fetch(authorityKey, marketTime);
                 var authorityHead = authorityBytes == null ? null : decode(authorityBytes, RevisionHead.class);
                 var claim = cut.revisionAuthority();
                 if (claim != null && (authorityHead == null || !authorityHead.authorizes(claim))) {
+                    if (authorityHead != null && claim.evidenceId().equals(authorityHead.authorityEvidence())
+                            && authorityHead.authorityRequest() != null && !cut.id().equals(authorityHead.authorityRequest())) {
+                        withdrawConflict(key, active, authorityHead, liveBaseline, now);
+                        return null;
+                    }
                     complete(key, active, now, "REJECTED", "AUTHORITY_PREDECESSOR_UNVERIFIED");
-                    return;
+                    return null;
                 }
-                if (claim == null && authorityHead != null && authorityHead.authoritative()) {
+                if (claim == null && (authorityHead != null && authorityHead.authoritative()
+                        || revokedReference(cut, now))) {
                     complete(key, active, now, "RETAINED_EXISTING_REVISION", "AUTHORITATIVE_HEAD");
-                    return;
+                    return null;
                 }
                 byte[] existing = claim == null ? revisions.fetch(revisionKey, revisionTime) : authorityBytes;
                 var last = existing == null ? null : decode(existing, RevisionHead.class);
                 if (claim != null && (claim.action() == ChainCut.RevisionAction.WITHDRAW || event.payload() == null)) {
-                    event = compactWithdrawal(active, last, now, "REPLACEMENT_UNAVAILABLE", outputTopic);
+                    event = compactWithdrawal(active, last, now,
+                            active.conflict() ? "CONFLICTING_AUTHORITY_OR_CAPTURE" : "REPLACEMENT_UNAVAILABLE", outputTopic);
                     calculation = new ChainCutAnalytics.Calculation(event, null);
                 }
-                if (claim == null && last != null && (event.eventId().equals(last.eventId()) || !revision(event, Map.of()).improves(last))) {
+                if (claim == null && last != null && (event.eventId().equals(last.eventId()) || !revision(event, Map.of(), null).improves(last))) {
                     complete(key, active, now, event.eventId().equals(last.eventId()) ? "DUPLICATE" : "RETAINED_EXISTING_REVISION",
                             "EVALUATED");
-                    return;
+                    return null;
                 }
 
                 var published = last == null ? event : event.superseding(last.eventId());
@@ -255,14 +330,11 @@ final class ChainCutCoordinator {
                 var historyWrites = new java.util.LinkedHashMap<String, byte[]>();
                 for (var sample : calculation.midSamples()) {
                     var contract = sample.cohort().contract();
-                    String historyKey = scope + "/" + contract + "/" + event.calculationConfigHash();
-                    if (published.carryEvidence().rateRef().startsWith("mbdc:")) {
-                        String historyReference = published.carryEvidence().ivHistoryReference();
-                        historyKey += "/" + (historyReference == null ? published.carryEvidence().rateRef() : historyReference);
-                    }
+                    String historyKey = historyKey(scope, contract, event.calculationConfigHash(), historyReference(cut.carry()));
                     byte[] stored = ivHistory.get(historyKey);
                     var update = LiveIvHistory.evaluate(historyPolicy, event.calculationConfigHash(),
-                            stored == null ? null : decode(stored, LiveIvHistory.State.class), sample);
+                            stored == null ? null : decode(stored, LiveIvHistory.State.class), sample,
+                            cut.carry().rateRef(), retainedReplay);
                     comparisons.put(contract, update.comparison());
                     if (update.state() != null) historyWrites.put(historyKey, encode(update.state()));
                 }
@@ -273,7 +345,7 @@ final class ChainCutCoordinator {
                     if (claim == null) {
                         if (invalid instanceof IllegalStateException fatal) throw fatal;
                         complete(key, active, now, "REJECTED", "PUBLICATION_BUDGET_OR_MEMBERSHIP");
-                        return;
+                        return null;
                     }
                     event = compactWithdrawal(active, last, now, "REPLACEMENT_OUTPUT_UNAVAILABLE", outputTopic);
                     published = event.superseding(last.eventId());
@@ -289,8 +361,15 @@ final class ChainCutCoordinator {
                         if (currentMembers.contains(member)) contractEvents.put(member, publication.contractEvent());
                     }
                 }
-                byte[] revisionBytes = encode(revision(event, contractEvents));
+                byte[] revisionBytes = encode(revision(event, contractEvents, claim == null ? null : cut.id()));
                 byte[] priorBytes = calculation.next() == null ? null : encode(calculation.next());
+                byte[] replay = event.eligibleForPointInTime() && (baseline != null || cut.carry().rateRef().startsWith("mbdc:"))
+                        ? encode(new Replay(active, baseline, event.eventId(), event.calculationConfigHash())) : null;
+                if (replay != null && replay.length > MAX_REPLAY_BYTES) {
+                    var missing = new Pending(cut, List.of("RETAINED_EVIDENCE_UNAVAILABLE"), active.contracts(), new TreeMap<>(),
+                            false, active.expectedCalls());
+                    replay = encode(new Replay(missing, baseline, event.eventId(), event.calculationConfigHash()));
+                }
                 // No locally recovered exception is allowed after the first forward.
                 for (var publication : publications) {
                     context().forward(new Record<>(publication.key(), publication.value(), now), publication.sink());
@@ -300,10 +379,148 @@ final class ChainCutCoordinator {
                     revisions.put(authorityKey, revisionBytes, marketTime);
                 }
                 for (var write : historyWrites.entrySet()) ivHistory.put(write.getKey(), write.getValue());
-                if (priorBytes != null) prior.put(scope, priorBytes);
+                if (replay != null) revisions.put("replay/" + scope, replay, marketTime);
+                boolean replacesLiveBaseline = liveBaseline != null && claim != null
+                        && claim.predecessorEvent().equals(liveBaseline.eventId());
+                if (priorBytes != null && (liveBaseline == null || replacesLiveBaseline
+                        || cut.marketCut().isAfter(liveBaseline.marketCut()) && !cut.knowledgeCut().isBefore(liveBaseline.knowledgeCut()))) {
+                    prior.put(scope, priorBytes);
+                } else if (replacesLiveBaseline) prior.delete(scope);
                 complete(key, active, now, event.payload() == null ? "UNAVAILABLE" : event.completeness(),
                         active.conflict() ? "CONFLICTING_CAPTURE"
                                 : active.captures().size() < active.expected().size() ? "CAPTURE_DEADLINE" : "EVALUATED");
+                return calculation.next();
+            }
+
+            private void withdrawConflict(String key, Pending active, RevisionHead head, ChainCutAnalytics.Prior live, long now) {
+                var incoming = active.cut();
+                Instant known = incoming.knowledgeCut().isAfter(head.knowledgeCut()) ? incoming.knowledgeCut() : head.knowledgeCut();
+                var evidence = CutIdentity.hash("conflicting-analytical-authority-v1", incoming.scope(), incoming.marketCut(),
+                        head.authorityEvidence());
+                var claim = new ChainCut.RevisionAuthority(head.eventId(), evidence, known, ChainCut.RevisionAction.WITHDRAW);
+                var withdrawal = new ChainCut(incoming.epoch(), incoming.underlying(), incoming.exchange(), incoming.segment(),
+                        incoming.expiry(), incoming.marketCut(), known, known, incoming.generation(), incoming.carry(),
+                        List.of(), null, null, claim);
+                publish(withdrawal.id().toString(), new Pending(withdrawal, List.of(), active.contracts(), new TreeMap<>(), true,
+                        active.expectedCalls()), now, null, live, false);
+                repairAttribution(withdrawal, head.eventId(), null, now);
+                complete(key, active, now, "REJECTED", "CONFLICTING_AUTHORITY");
+            }
+
+            private void repairAttribution(ChainCut authority, UUID predecessor, ChainCutAnalytics.Prior replacement, long now) {
+                var knowledge = authority.knowledgeCut();
+                for (var retained : retained(authority.scope(), knowledge)) {
+                    var original = retained.input();
+                    var later = original.cut();
+                    if (retained.baseline() == null || !predecessor.equals(retained.baseline().eventId())
+                            || !authority.epoch().equals(later.epoch()) || !knowledge.isAfter(later.knowledgeCut())) continue;
+                    String evidence = CutIdentity.hash("premium-attribution-baseline-v1", authority.revisionAuthority().evidenceId(),
+                            predecessor, retained.eventId());
+                    boolean reconstruct = !original.captures().isEmpty() && later.carry().appliesAt(later.marketCut(), knowledge)
+                            && (later.quantityEvidence() == null || later.quantityEvidence().appliesAt(later.marketCut(), knowledge));
+                    var claim = new ChainCut.RevisionAuthority(retained.eventId(), evidence, knowledge,
+                            reconstruct ? ChainCut.RevisionAction.REPLACE : ChainCut.RevisionAction.WITHDRAW);
+                    var cut = new ChainCut(later.epoch(), later.underlying(), later.exchange(), later.segment(), later.expiry(),
+                            later.marketCut(), knowledge, knowledge, later.generation(), later.carry(), later.scenarios(),
+                            reconstruct ? later.quantityEvidence() : null, null, claim);
+                    var sourcePrefix = original.retainedPrefix() == null ? later.prefix() : original.retainedPrefix();
+                    var input = reconstruct ? new Pending(cut, original.expected(), original.contracts(), original.captures(),
+                            false, original.expectedCalls(), sourcePrefix)
+                            : new Pending(cut, List.of(), original.contracts(), new TreeMap<>(), false, original.expectedCalls());
+                    var stored = prior.get(cut.scope());
+                    var live = stored == null ? null : decode(stored, ChainCutAnalytics.Prior.class);
+                    publish(cut.id().toString(), input, now, replacement, live, true);
+                }
+            }
+
+            private boolean revokedReference(ChainCut cut, long now) {
+                if (!cut.carry().rateRef().startsWith("mbdc:")) return false;
+                try (var entries = revisions.backwardFetch("revoked/" + cut.scope() + "/" + cut.carry().rateRef(),
+                        Math.max(0, now - Duration.ofMinutes(5).toMillis()), now)) {
+                    return entries.hasNext();
+                }
+            }
+
+            private void reconcileReference(String scope, ReferenceRevision correction) {
+                if (scope == null || correction == null) return;
+                long time = correction.knownAt().toEpochMilli();
+                String evidence = CutIdentity.hash("managed-reference-correction-v1", scope, correction);
+                String receipt = "reference/" + evidence;
+                if (finished.fetch(receipt, time) != null) return;
+                var restored = new java.util.HashMap<UUID, ChainCutAnalytics.Prior>();
+                var transferred = new java.util.HashSet<String>();
+                int affected = 0;
+                for (var replay : retained(scope, correction.knownAt())) {
+                    var original = replay.input();
+                    var oldCut = original.cut();
+                    if (!correction.epoch().equals(oldCut.epoch()) || !correction.knownAt().isAfter(oldCut.knowledgeCut())) continue;
+                    var baseline = replay.baseline();
+                    boolean reprice = correction.affects(oldCut.carry().rateRef());
+                    boolean baselineChanged = baseline != null && (restored.containsKey(baseline.eventId())
+                            || baseline.carry() != null && correction.affects(baseline.carry().rateRef()));
+                    boolean comparisonChanged = affected > 0 && correction.replacement() != null
+                            && historyReference(oldCut.carry()).equals(correction.replacement().ivHistoryReference());
+                    if (!reprice && !baselineChanged && !comparisonChanged) continue;
+                    var lastBytes = revisions.fetch(authorityKey(oldCut, replay.policy()), oldCut.marketCut().toEpochMilli());
+                    if (lastBytes == null || !decode(lastBytes, RevisionHead.class).eventId().equals(replay.eventId())) continue;
+                    var carry = reprice ? correction.replacement() : oldCut.carry();
+                    boolean replace = !original.captures().isEmpty() && carry != null && carry.appliesAt(oldCut.marketCut(), correction.knownAt())
+                            && (oldCut.quantityEvidence() == null
+                                || oldCut.quantityEvidence().appliesAt(oldCut.marketCut(), correction.knownAt()));
+                    var claim = new ChainCut.RevisionAuthority(replay.eventId(), evidence, correction.knownAt(),
+                            replace ? ChainCut.RevisionAction.REPLACE : ChainCut.RevisionAction.WITHDRAW);
+                    var cut = new ChainCut(oldCut.epoch(), oldCut.underlying(), oldCut.exchange(), oldCut.segment(), oldCut.expiry(),
+                            oldCut.marketCut(), correction.knownAt(), correction.knownAt(), oldCut.generation(),
+                            replace ? carry : oldCut.carry(), oldCut.scenarios(), replace ? oldCut.quantityEvidence() : null, null, claim);
+                    if (replace && reprice) transferHistory(scope, replay, correction, transferred);
+                    var proof = original.retainedPrefix() == null ? oldCut.prefix() : original.retainedPrefix();
+                    var input = replace ? new Pending(cut, original.expected(), original.contracts(), original.captures(),
+                            false, original.expectedCalls(), proof)
+                            : new Pending(cut, List.of(), original.contracts(), new TreeMap<>(), false, original.expectedCalls());
+                    var stored = prior.get(scope);
+                    var live = stored == null ? null : decode(stored, ChainCutAnalytics.Prior.class);
+                    restored.put(replay.eventId(), publish(cut.id().toString(), input, clock.millis(),
+                            baselineChanged ? restored.get(baseline.eventId()) : baseline, live, true));
+                    affected++;
+                }
+                var current = prior.get(scope);
+                if (current != null) {
+                    var baseline = decode(current, ChainCutAnalytics.Prior.class);
+                    if (baseline.carry() != null && correction.affects(baseline.carry().rateRef())) {
+                        prior.delete(scope);
+                    }
+                }
+                revisions.put("revoked/" + scope + "/" + correction.previousRateReference(), new byte[]{1}, time);
+                for (var alias : correction.equivalentRateReferences()) revisions.put("revoked/" + scope + "/" + alias, new byte[]{1}, time);
+                finished.put(receipt, new byte[]{1}, time);
+                metrics.counter("qfae.shadow.cut.reference.reconciled", "result", affected == 0 ? "no_retained_inputs" : "applied")
+                        .increment();
+            }
+
+            private List<Replay> retained(String scope, Instant knowledge) {
+                var snapshots = new ArrayList<Replay>();
+                try (var rows = revisions.backwardFetch("replay/" + scope, knowledge.minusSeconds(299), knowledge)) {
+                    while (rows.hasNext() && snapshots.size() < MAX_RETAINED_REPLACEMENTS) {
+                        snapshots.add(decode(rows.next().value, Replay.class));
+                    }
+                }
+                java.util.Collections.reverse(snapshots);
+                return snapshots;
+            }
+
+            private void transferHistory(String scope, Replay replay, ReferenceRevision correction, java.util.Set<String> transferred) {
+                for (var contract : replay.input().contracts()) {
+                    var destination = historyKey(scope, contract, replay.policy(), correction.replacement().ivHistoryReference());
+                    if (!transferred.add(destination)) continue;
+                    var source = historyKey(scope, contract, replay.policy(), correction.previousHistoryReference());
+                    var stored = ivHistory.get(source);
+                    if (stored == null) continue;
+                    var existing = ivHistory.get(destination);
+                    var remaining = LiveIvHistory.retainUnaffected(decode(stored, LiveIvHistory.State.class), correction::affects);
+                    if (existing != null) remaining = LiveIvHistory.merge(historyPolicy, remaining,
+                            decode(existing, LiveIvHistory.State.class));
+                    ivHistory.put(destination, encode(remaining));
+                }
             }
 
             private ChainCutAnalytics.Envelope compactWithdrawal(Pending active, RevisionHead last, long now,
@@ -312,12 +529,12 @@ final class ChainCutCoordinator {
                         Instant.ofEpochMilli(now), reason, topic);
             }
 
-            private RevisionHead revision(ChainCutAnalytics.Envelope event, Map<UUID, UUID> contractEvents) {
+            private RevisionHead revision(ChainCutAnalytics.Envelope event, Map<UUID, UUID> contractEvents, UUID request) {
                 var coverage = event.payload() == null ? null : event.payload().coverage();
                 return new RevisionHead(event.eventId(), contractEvents, event.eligibleForPointInTime(),
                         coverage != null && coverage.sourcePrefixVerified(), coverage == null ? 0 : coverage.observed(),
                         coverage == null ? 0 : coverage.eligible(), event.knowledgeCut(),
-                        event.revisionAuthority() == null ? null : event.revisionAuthority().evidenceId());
+                        event.revisionAuthority() == null ? null : event.revisionAuthority().evidenceId(), request);
             }
 
             private void complete(String key, Pending active, long now, String disposition, String reason) {
@@ -343,6 +560,19 @@ final class ChainCutCoordinator {
                 }
             }
         };
+    }
+
+    private static String authorityKey(ChainCut cut, String policy) {
+        return "authority/" + cut.scope() + "/" + cut.marketCut() + "/" + policy;
+    }
+
+    private static String historyReference(ChainCut.Carry carry) {
+        if (!carry.rateRef().startsWith("mbdc:")) return "";
+        return carry.ivHistoryReference() == null ? carry.rateRef() : carry.ivHistoryReference();
+    }
+
+    private static String historyKey(String scope, UUID contract, String policy, String reference) {
+        return scope + "/" + contract + "/" + policy + (reference.isEmpty() ? "" : "/" + reference);
     }
 
     record Publication(String sink, String key, byte[] value, UUID contractEvent) {}

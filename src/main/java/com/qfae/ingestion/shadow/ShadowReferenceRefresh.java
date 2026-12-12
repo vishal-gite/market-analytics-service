@@ -93,7 +93,7 @@ final class ShadowReferenceRefresh implements AutoCloseable {
     }
     record Head(String id, String content, Instant checkedAt, Instant acquiredAt, Instant validUntil,
                 String document, Instant requestedAt) {}
-    private record Withdrawal(String scope, String id, String reason, Instant knownAt) {}
+    private record Withdrawal(String scope, String id, String reason, Instant knownAt, byte[] correction) {}
 
     ShadowReferenceRefresh(ShadowRuntime runtime, ObjectMapper json, JdbcTemplate jdbc, MeterRegistry metrics,
             @Value("${qfae.upstream.market-data-service.base-url:http://localhost:8080}") String url,
@@ -230,17 +230,33 @@ final class ShadowReferenceRefresh implements AutoCloseable {
     private void publishWithdrawal() {
         var pending = jdbc.query("""
                 WITH selected AS (
-                    SELECT scope, evidence_id FROM shadow_reference_withdrawal
-                    WHERE published_at IS NULL AND retry_at <= statement_timestamp()
-                    ORDER BY retry_at, scope, evidence_id LIMIT 1 FOR UPDATE SKIP LOCKED
+                    SELECT pending.scope, pending.evidence_id FROM shadow_reference_withdrawal pending
+                    WHERE pending.published_at IS NULL AND pending.retry_at <= statement_timestamp()
+                      AND (pending.correction IS NULL OR starts_with(pending.scope, ?) AND NOT EXISTS (
+                          SELECT 1 FROM shadow_reference_withdrawal predecessor
+                          WHERE predecessor.scope = pending.scope AND predecessor.published_at IS NULL
+                            AND (predecessor.correction_known_second, predecessor.correction_known_nano, predecessor.evidence_id)
+                                < (pending.correction_known_second, pending.correction_known_nano, pending.evidence_id)))
+                    ORDER BY pending.retry_at, pending.scope, pending.evidence_id LIMIT 1 FOR UPDATE SKIP LOCKED
                 )
                 UPDATE shadow_reference_withdrawal w SET retry_at = statement_timestamp() + interval '30 seconds'
                 FROM selected s WHERE w.scope = s.scope AND w.evidence_id = s.evidence_id
-                RETURNING w.scope, w.evidence_id, w.reason, w.known_at
-                """, (rs, row) -> new Withdrawal(rs.getString(1), rs.getString(2), rs.getString(3), instant(rs, 4)));
+                RETURNING w.scope, w.evidence_id, w.reason, w.known_at, w.correction::text
+                """, (rs, row) -> {
+            String correction = rs.getString(5);
+            return new Withdrawal(rs.getString(1), rs.getString(2), rs.getString(3), instant(rs, 4),
+                    correction == null ? null : correction.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }, topics.observations() + "|");
         if (pending.isEmpty()) return;
         var renewal = pending.getFirst();
         try {
+            if (renewal.correction() != null) {
+                String scope = renewal.scope().substring((topics.observations() + "|").length());
+                var correction = new ProducerRecord<String, byte[]>(topics.work(), null, renewal.knownAt().toEpochMilli(),
+                        scope, renewal.correction());
+                correction.headers().add(ChainCutCoordinator.REFERENCE_REVISION_HEADER, new byte[]{1});
+                producer.send(correction).get(5, TimeUnit.SECONDS);
+            }
             var output = new ShadowTopology.CutLifecycle("mbdc:" + renewal.id(), "reference", "WITHDRAWN",
                     renewal.reason(), null);
             producer.send(new ProducerRecord<>(topics.lifecycle(), null, renewal.knownAt().toEpochMilli(),
@@ -391,7 +407,8 @@ final class ShadowReferenceRefresh implements AutoCloseable {
             var previous = read(scope, true);
             if (previous.checkedAt() != null && !started.isAfter(previous.checkedAt())) return null;
             Instant acquired = clock.instant();
-            if (evidence == null || !followsVerified(scope, evidence)) {
+            var verified = previous.id() == null ? readLastVerified(scope) : previous;
+            if (evidence == null || !followsVerified(verified, evidence)) {
                 withdraw(scope, previous.id(), acquired, acquired.isBefore(expiry) ? "REFERENCE_UNAVAILABLE" : "EXPIRED");
                 jdbc.update("""
                         UPDATE shadow_reference_head SET evidence_id = NULL, valid_until = NULL,
@@ -409,9 +426,10 @@ final class ShadowReferenceRefresh implements AutoCloseable {
             String id = unchanged ? previous.id() : CutIdentity.hash(scope, content, acquired);
             var document = unchanged ? previous.document() : json.valueToTree(new Evidence(evidence.rate(),
                     evidence.specifications(), evidence.expirySession(), evidence.assumption(),
-                    historyIdentity(previous, evidence, id))).toString();
+                    historyIdentity(verified, evidence, id))).toString();
             if (!unchanged) {
-                withdraw(scope, previous.id(), acquired, "REFERENCE_SUPERSEDED");
+                var command = correction(scope, verified, evidence, id, acquired, until);
+                withdraw(scope, command == null ? previous.id() : verified.id(), acquired, "REFERENCE_SUPERSEDED", command);
                 jdbc.update("""
                         INSERT INTO shadow_reference_evidence(scope, evidence_id, content_id, acquired_at, evidence)
                         VALUES (?, ?, ?, ?, ?::jsonb)
@@ -427,10 +445,10 @@ final class ShadowReferenceRefresh implements AutoCloseable {
     }
 
     private String historyIdentity(Head previous, Evidence next, String id) {
-        if (previous.document() == null) return "mbdc:" + id;
+        if (previous == null) return "mbdc:" + id;
         try {
             var before = json.readValue(previous.document(), Evidence.class);
-            if (ordinaryProgression(before, next)) {
+            if (ordinaryProgression(before, next) || CutIdentity.hash(next).equals(previous.content())) {
                 return before.ivHistoryIdentity() == null ? "mbdc:" + previous.id() : before.ivHistoryIdentity();
             }
             return "mbdc:" + id;
@@ -442,27 +460,79 @@ final class ShadowReferenceRefresh implements AutoCloseable {
     static boolean ordinaryProgression(Evidence before, Evidence after) {
         return after.rate().observationDate().isAfter(before.rate().observationDate())
                 && after.rate().effectiveDate().isAfter(before.rate().effectiveDate())
-                && after.specifications().equals(before.specifications())
+                && sameNonRateEvidence(before, after);
+    }
+
+    static boolean rateCorrection(Evidence before, Evidence after) {
+        return sameNonRateEvidence(before, after)
+                && Objects.equals(before.rate().sourceOrganization(), after.rate().sourceOrganization())
+                && Objects.equals(before.rate().sourceSeriesId(), after.rate().sourceSeriesId())
+                && before.rate().effectiveDate().equals(after.rate().effectiveDate())
+                && before.rate().observationDate().equals(after.rate().observationDate())
+                && after.rate().revision() > before.rate().revision() && follows(before, after);
+    }
+
+    private static boolean sameNonRateEvidence(Evidence before, Evidence after) {
+        return after.specifications().equals(before.specifications())
                 && Objects.equals(after.expirySession(), before.expirySession())
                 && Objects.equals(after.assumption(), before.assumption());
     }
 
-    private void withdraw(String scope, String id, Instant knownAt, String reason) {
-        if (id == null) return;
-        jdbc.update("""
-                INSERT INTO shadow_reference_withdrawal(scope, evidence_id, reason, known_at, retry_at)
-                VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
-                """, scope, id, reason, sqlTime(knownAt), sqlTime(knownAt));
+    private String correction(String scope, Head previous, Evidence incoming, String id, Instant acquired, Instant until) {
+        if (previous == null) return null;
+        try {
+            var before = json.readValue(previous.document(), Evidence.class);
+            if (ordinaryProgression(before, incoming) || CutIdentity.hash(incoming).equals(previous.content())) return null;
+            var rate = incoming.rate();
+            ChainCut.Carry replacement = rateCorrection(before, incoming)
+                    ? new ChainCut.Carry(rate.continuous(acquired, rateSeries, maxRateAge), incoming.assumption().yield(),
+                            "mbdc:" + id, incoming.assumption().yieldRef(), rate.effectiveDate().atStartOfDay(MARKET_ZONE).toInstant(),
+                            until, acquired, "mbdc:" + id) : null;
+            var equivalent = jdbc.queryForList("""
+                    SELECT 'mbdc:' || evidence_id FROM shadow_reference_evidence
+                    WHERE scope = ? AND content_id = ? AND evidence_id <> ?
+                    ORDER BY acquired_at DESC, evidence_id LIMIT 32
+                    """, String.class, scope, previous.content(), previous.id());
+            var command = new ChainCutCoordinator.ReferenceRevision(deployment.epoch(), "mbdc:" + previous.id(),
+                    before.ivHistoryIdentity() == null ? "mbdc:" + previous.id() : before.ivHistoryIdentity(),
+                    acquired, replacement, equivalent);
+            return json.writeValueAsString(command);
+        } catch (IOException invalid) {
+            throw new IllegalStateException("Cannot encode verified dependency correction", invalid);
+        }
     }
 
-    private boolean followsVerified(String scope, Evidence incoming) {
-        var previous = jdbc.queryForObject("""
-                SELECT e.evidence::text FROM shadow_reference_head h LEFT JOIN shadow_reference_evidence e
+    private void withdraw(String scope, String id, Instant knownAt, String reason) {
+        withdraw(scope, id, knownAt, reason, null);
+    }
+
+    private void withdraw(String scope, String id, Instant knownAt, String reason, String correction) {
+        if (id == null) return;
+        jdbc.update("""
+                INSERT INTO shadow_reference_withdrawal(scope, evidence_id, reason, known_at, retry_at, correction,
+                    correction_known_second, correction_known_nano)
+                VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?)
+                ON CONFLICT (scope, evidence_id) DO UPDATE SET correction = EXCLUDED.correction,
+                    correction_known_second = EXCLUDED.correction_known_second, correction_known_nano = EXCLUDED.correction_known_nano,
+                    retry_at = EXCLUDED.retry_at, published_at = NULL
+                WHERE shadow_reference_withdrawal.correction IS NULL AND EXCLUDED.correction IS NOT NULL
+                """, scope, id, reason, sqlTime(knownAt), sqlTime(knownAt), correction,
+                correction == null ? null : knownAt.getEpochSecond(), correction == null ? null : knownAt.getNano());
+    }
+
+    private Head readLastVerified(String scope) {
+        return jdbc.query("""
+                SELECT e.evidence_id, e.content_id, e.acquired_at, e.evidence::text
+                FROM shadow_reference_head h JOIN shadow_reference_evidence e
                     ON e.scope = h.scope AND e.evidence_id = h.last_verified_id WHERE h.scope = ?
-                """, String.class, scope);
+                """, (rs, row) -> new Head(rs.getString(1), rs.getString(2), null, instant(rs, 3), null,
+                rs.getString(4), null), scope).stream().findFirst().orElse(null);
+    }
+
+    private boolean followsVerified(Head previous, Evidence incoming) {
         if (previous == null) return true;
         try {
-            return follows(json.readValue(previous, Evidence.class), incoming);
+            return follows(json.readValue(previous.document(), Evidence.class), incoming);
         } catch (IOException invalid) {
             throw new IllegalStateException("Cannot decode stored reference evidence", invalid);
         }

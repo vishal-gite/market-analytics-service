@@ -1,5 +1,10 @@
 # Changelog
 
+## Prompt 10.1-F2
+
+- Reprice retained managed-reference cuts from their original captured observations after a verified rate correction. Publish scope-bound successors and withdrawals with original predecessor lineage.
+- Rebuild affected retained midpoint IV comparisons and premium attribution baselines. Fence unreconstructed analytical as-of results at the known correction boundary through V17.
+
 ## Prompt 10.1-F1
 
 - Resolve missing candle revisions on a private evidence worker using the retained MBDC outbox and task-owned before-image admission. An unresolved gap withholds affected shadow volatility.

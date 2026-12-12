@@ -85,10 +85,16 @@ final class ChainCutAnalytics {
     record AttributionPoint(UUID contract, String specVersion, BlackScholesFormula.Input input, double volatility,
                             String marketPremiumInrPerUnit, Input option, Input context) {}
     record Prior(Instant marketCut, Instant knowledgeCut, String referenceGeneration, List<AttributionPoint> points,
-                 Input spot, List<PriorBasis> basis) {}
+                 Input spot, List<PriorBasis> basis, UUID eventId, ChainCut.Carry carry) {
+        Prior(Instant marketCut, Instant knowledgeCut, String referenceGeneration, List<AttributionPoint> points,
+              Input spot, List<PriorBasis> basis) {
+            this(marketCut, knowledgeCut, referenceGeneration, points, spot, basis, null, null);
+        }
+    }
     record Attribution(UUID contract, Instant startingMarketCut, Instant startingKnowledgeCut, Input startingOption,
                        Input startingContext, PremiumAttribution.Change change, double observedPremiumChange,
-                       double marketResidual, String origin) {}
+                       double marketResidual, String origin, UUID baselineChainEventId,
+                       ChainCut.Carry baselineCarry, AttributionPoint baselineValuation, AttributionPoint currentValuation) {}
     record Calculation(Envelope event, Prior next, List<com.qfae.volatility.implied.PointInTimeIvHistory.Sample> midSamples) {
         Calculation(Envelope event, Prior next) { this(event, next, List.of()); }
     }
@@ -116,6 +122,8 @@ final class ChainCutAnalytics {
                     payload, expectedContracts, carryEvidence, revisionAuthority);
         }
     }
+
+    String policyId() { return config; }
 
     Calculation calculate(ChainCutCoordinator.Pending active, Instant now, Prior prior, String outputTopic) {
         var cut = active.cut();
@@ -171,11 +179,12 @@ final class ChainCutAnalytics {
                 && !cut.knowledgeCut().isBefore(prior.knowledgeCut());
         var futures = futures(active, spot, forwardProgress ? prior : null);
         var missingRoutes = active.expected().stream().filter(route -> !active.captures().containsKey(route)).toList();
-        boolean fenced = cut.prefix() != null && missingRoutes.isEmpty()
-                && captures.stream().allMatch(part -> part.spot() != null && cut.prefix().covers(part.spot())
-                    && part.options().stream().allMatch(cut.prefix()::covers)
-                    && part.baselines().stream().allMatch(cut.prefix()::covers)
-                    && part.futures().stream().allMatch(cut.prefix()::covers));
+        var prefix = active.retainedPrefix() == null ? cut.prefix() : active.retainedPrefix();
+        boolean fenced = prefix != null && missingRoutes.isEmpty()
+                && captures.stream().allMatch(part -> part.spot() != null && prefix.covers(part.spot())
+                    && part.options().stream().allMatch(prefix::covers)
+                    && part.baselines().stream().allMatch(prefix::covers)
+                    && part.futures().stream().allMatch(prefix::covers));
         var coverage = new Coverage(active.contracts().size(), legs.size(), (int) priceResults.stream()
                 .filter(r -> r.calibrations().get(MID).inversion().isSuccess()).count(), missingRoutes.size(),
                 missingOi, missingVolume, fenced, "CONFIGURED_MANIFEST");
@@ -196,7 +205,7 @@ final class ChainCutAnalytics {
                 active.contracts().stream().filter(id -> !options.containsKey(id)).toList(),
                 captures.stream().map(part -> new ShardPosition(part.route(), Long.toString(part.observedShardPrefix()))).toList(),
                 exposures(cut, priceResults, active.expectedCalls(), active.contracts().size() - active.expectedCalls()),
-                scenarios(cut, atm, priceResults), attributions, "PARTIAL", fenced ? cut.prefix() : null,
+                scenarios(cut, atm, priceResults), attributions, "PARTIAL", fenced ? prefix : null,
                 comparableVolumePcr(legs, active.contracts().size()), maxPain(cut, options, fenced, spotPrice, active.contracts().size()),
                 surface.riskReversal25(), surface.butterfly25());
         var reasons = new ArrayList<String>();
@@ -218,8 +227,10 @@ final class ChainCutAnalytics {
                         price.input().time(), price.calibrations().get(MID).inversion())).toList()
                 : List.<com.qfae.volatility.implied.PointInTimeIvHistory.Sample>of();
         return new Calculation(event,
-                forwardProgress && (!points.isEmpty() || !priorBasis.isEmpty())
-                        ? new Prior(cut.marketCut(), cut.knowledgeCut(), cut.generation(), points, Input.of(spot), priorBasis) : null, iv);
+                (forwardProgress || cut.revisionAuthority() != null) && event.eligibleForPointInTime()
+                        && (!points.isEmpty() || !priorBasis.isEmpty())
+                        ? new Prior(cut.marketCut(), cut.knowledgeCut(), cut.generation(), points, Input.of(spot), priorBasis,
+                                event.eventId(), cut.carry()) : null, iv);
     }
 
     Envelope unavailable(ChainCutCoordinator.Pending active, Instant now, String outputTopic) {
@@ -282,7 +293,7 @@ final class ChainCutAnalytics {
     }
 
     private static List<Attribution> attributions(ChainCut cut, Prior prior, List<AttributionPoint> points) {
-        if (prior == null || !prior.referenceGeneration().equals(cut.generation())
+        if (prior == null || prior.eventId() == null || !prior.referenceGeneration().equals(cut.generation())
                 || Duration.between(prior.marketCut(), cut.marketCut()).compareTo(Duration.ofMinutes(5)) > 0) return List.of();
         var results = new ArrayList<Attribution>();
         for (var end : points) {
@@ -294,7 +305,7 @@ final class ChainCutAnalytics {
                     .subtract(new BigDecimal(start.marketPremiumInrPerUnit())).doubleValue();
             results.add(new Attribution(end.contract(), prior.marketCut(), prior.knowledgeCut(),
                     start.option(), start.context(), change, observed, observed - change.exactModelChange(),
-                    "MARKET_CALIBRATED_BOTH_ENDPOINTS"));
+                    "MARKET_CALIBRATED_BOTH_ENDPOINTS", prior.eventId(), prior.carry(), start, end));
         }
         return List.copyOf(results);
     }

@@ -78,7 +78,8 @@ class ShadowReferenceRefreshTest {
         for (String migration : List.of("V7__shadow_chain_observations.sql", "V8__shadow_chain_supersession.sql",
                 "V9__shadow_chain_revision_views.sql", "V10__shadow_chain_as_of_reads.sql",
                 "V12__immutable_shadow_contract_observations.sql", "V13__shadow_current_contract_expiry.sql",
-                "V14__shadow_reference_authority.sql", "V16__shadow_scope_authority.sql")) {
+                "V14__shadow_reference_authority.sql", "V16__shadow_scope_authority.sql",
+                "V17__shadow_reference_correction_work.sql")) {
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration", migration)));
         }
         var underlying = UUID.randomUUID();
@@ -165,17 +166,30 @@ class ShadowReferenceRefreshTest {
                 assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_reference_withdrawal WHERE published_at IS NULL",
                         Integer.class)).isEqualTo(1);
                 broker.addTopics(cutTopics.lifecycle());
+                refresh.refresh();
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_reference_withdrawal WHERE published_at IS NULL",
+                        Integer.class)).isEqualTo(1);
+                broker.addTopics(cutTopics.work());
+                var workPartition = new TopicPartition(cutTopics.work(), 0);
+                reader.assign(List.of(workPartition));
+                reader.seekToBeginning(List.of(workPartition));
                 jdbc.update("UPDATE shadow_reference_withdrawal SET retry_at = now()");
                 down.set(true);
                 refresh.refresh();
                 assertThat(jdbc.queryForObject("SELECT status FROM shadow_reference_head", String.class))
                         .isEqualTo("REFERENCE_UNAVAILABLE");
                 assertThat(refresh.bind(replacement)).isNull();
+                var queued = reader.poll(Duration.ofSeconds(6)).iterator().next();
+                assertThat(queued.key()).isEqualTo(first.scope());
+                assertThat(queued.headers().lastHeader(ChainCutCoordinator.REFERENCE_REVISION_HEADER)).isNotNull();
+                var correction = json.readValue(queued.value(), ChainCutCoordinator.ReferenceRevision.class);
+                assertThat(correction.previousRateReference()).isEqualTo(first.carry().rateRef());
+                assertThat(correction.replacement()).isEqualTo(replacement.carry());
                 assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_reference_evidence", Integer.class)).isEqualTo(2);
                 refresh.refresh();
                 assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_reference_withdrawal WHERE published_at IS NOT NULL",
                         Integer.class)).isEqualTo(2);
-                assertThat(authenticated.get()).isEqualTo(11);
+                assertThat(authenticated.get()).isEqualTo(14);
             } finally {
                 meter.close();
             }

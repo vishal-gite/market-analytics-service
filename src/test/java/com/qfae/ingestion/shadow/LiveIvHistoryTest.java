@@ -44,6 +44,35 @@ class LiveIvHistoryTest {
     }
 
     @Test
+    void dependencyCorrectionRebuildsPriorOnlyComparisonWithoutDoubleCounting() {
+        var policy = new LiveIvHistory.Policy(60, 8, 2);
+        var first = LiveIvHistory.evaluate(policy, "policy", null, sample(1, 1, 1, .20, PremiumSource.MID), "old", false);
+        var second = LiveIvHistory.evaluate(policy, "policy", first.state(), sample(2, 2, 2, .30, PremiumSource.MID), "valid", false);
+        var current = sample(3, 3, 3, .25, PremiumSource.MID);
+        var original = LiveIvHistory.evaluate(policy, "policy", second.state(), current, "valid", false);
+        assertThat(original.comparison().percentile()).isEqualTo(.5);
+        assertThat(original.comparison().rank()).isCloseTo(.5, org.assertj.core.data.Offset.offset(1e-12));
+
+        var filtered = LiveIvHistory.retainUnaffected(original.state(), "old");
+        var corrected = withKnowledge(sample(1, 1, 1, .28, PremiumSource.MID), 4);
+        var successor = LiveIvHistory.evaluate(policy, "policy", filtered, corrected, "new", true);
+        var duplicate = LiveIvHistory.evaluate(policy, "policy", successor.state(), corrected, "new", true);
+        assertThat(duplicate.state()).isEqualTo(successor.state());
+        var recalculated = LiveIvHistory.evaluate(policy, "policy", successor.state(), withKnowledge(current, 4), "valid", true);
+        assertThat(recalculated.comparison().percentile()).isZero();
+        assertThat(recalculated.comparison().rank()).isCloseTo(-1.5, org.assertj.core.data.Offset.offset(1e-12));
+        assertThat(recalculated.comparison().sampleCount()).isEqualTo(2);
+        assertThat(recalculated.comparison().inputValuations()).containsExactly(corrected.valuationIdentity(), new UUID(0, 2));
+        assertThat(recalculated.comparison().inputRateReferences()).containsExactly("new", "valid");
+        assertThat(recalculated.comparison().evidenceId()).isNotEqualTo(original.comparison().evidenceId());
+        assertThat(original.state().samples()).hasSize(3);
+        assertThat(original.comparison().inputValuations()).containsExactly(new UUID(0, 1), new UUID(0, 2));
+        var conflicting = withKnowledge(sample(1, 1, 1, .29, PremiumSource.MID), 4);
+        assertThat(LiveIvHistory.evaluate(policy, "policy", successor.state(), conflicting, "new", true).comparison().status())
+                .isEqualTo("INCONSISTENT_HISTORY");
+    }
+
+    @Test
     void conflictingImmutableValuationCannotMutateHistoryAndPoliciesDoNotShareWatermarks() {
         var original = LiveIvHistory.evaluate(POLICY, "policy-a", null, sample(1, 1, 3, .20, PremiumSource.MID));
         var conflict = LiveIvHistory.evaluate(POLICY, "policy-a", original.state(), sample(1, 1, 3, .30, PremiumSource.MID));
@@ -54,6 +83,11 @@ class LiveIvHistoryTest {
         var independent = LiveIvHistory.evaluate(POLICY, "policy-b", original.state(), sample(2, 1, 2, .25, PremiumSource.MID));
         assertThat(independent.comparison().status()).isEqualTo("INSUFFICIENT_HISTORY");
         assertThat(independent.state().samples()).containsExactly(sample(2, 1, 2, .25, PremiumSource.MID));
+    }
+
+    private static PointInTimeIvHistory.Sample withKnowledge(PointInTimeIvHistory.Sample sample, int known) {
+        return new PointInTimeIvHistory.Sample(sample.cohort(), sample.sourceIdentity(), new UUID(known, sample.valuationIdentity().getLeastSignificantBits()),
+                sample.observedAt(), sample.valuationAt(), START.plusSeconds(known), sample.strike(), sample.timeToExpiry(), sample.inversion());
     }
 
     private static PointInTimeIvHistory.Sample sample(int quote, int observed, int valued, double iv, PremiumSource basis) {

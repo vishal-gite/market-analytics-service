@@ -1,5 +1,26 @@
 # Data and event contracts
 
+## Managed correction replay and attribution lineage
+
+QFAE classifies a rate response with the same series, observation date and effective date and a higher verified revision as a correction when the pinned specifications, expiry session and assumptions agree. A new rate observation with a later effective date follows the existing forward-only path. Ordinary quote updates never provide retraction authority.
+
+The managed reference transaction persists a V17 correction command with the old reference, exact QFAE knowledge boundary and optional replacement carry. The withdrawn reference supplies its stable scope key. The outbox publishes to the existing private `cut-work` topic with the `qfae-reference-revision-v1` header. Only the capture workers and authorized managed reference writer may write this topic. The command has no authority on public or unrelated topics.
+
+The owner can reprice up to 32 retained chain frames inside the five-minute correction window. A correction retains the original option, spot and futures observations and their attested prefix. The prefix keeps its original knowledge cutoff. The chain envelope records the later correction knowledge cutoff. Incompatible reference evidence, missing retained captures and unsafe output can produce a compact withdrawal. A delayed ordinary cut with a revoked reference cannot replace the withdrawal in the task's retained window. V17 withholds eligible analytical as-of heads tied to the corrected reference at or after the correction boundary, including while Kafka or SQL projection is delayed. Earlier queries and observed-prefix reads retain their original semantics. A withheld SQL head can return zero rows. Consumers requiring current eligibility must apply the existing scope and lease checks.
+
+Retained historical IV samples carry the originating rate reference. The owner can re-admit a repriced frozen midpoint quote once and keep unaffected evidenced samples under the new reference history. Unknown pre-upgrade sample provenance and removed samples outside the frame window are withheld from the rebuilt comparison. The contract IV comparison includes exact valuation IDs, `inputRateReferences` and its evidence digest. Attribution payloads carry `baselineChainEventId`, `baselineCarry`, `baselineValuation` and `currentValuation`. The parent chain envelope identifies the current revision. Where a corrected baseline is unavailable the attribution is omitted, and earlier immutable payloads remain available at their original cuts. Analytical as-of reads also fence evidenced attribution and IV comparison dependencies. Current cross-expiry assembly can resume only when all required slices satisfy current eligibility and exact-cut coherence.
+
+```mermaid
+flowchart LR
+    A[Managed reference acquisition] --> B[PostgreSQL evidence and withdrawal transaction]
+    B --> C[Private cut-work acknowledgement]
+    B --> D[Analytical as-of reference fence]
+    C --> E[Kafka task with retained certified captures]
+    E --> F[Atomic successor or withdrawal and task state]
+    F --> G[Independent immutable SQL projection]
+    G --> D
+```
+
 ## Candle recovery and daily session evidence
 
 An eligible candle correction with a missing predecessor remains in the shard's changelogged buffer. With candle evidence enabled, the same task transaction publishes a bounded job to the private epoch's `candle-evidence` topic. The read-committed HTTP worker sends the result to the owning shard partition before acknowledging its job. The shard verifies canonical ID, provider, exact bucket, anchor correction ID, sequence and every before image before applying the recovered prefix. Sequence zero can use correction one's stored before image. Outbox evidence carries no inferred original Kafka coordinate or historical knowledge timestamp. Current affected shadow windows with an unresolved slot withhold calculations. Older immutable revisions retain their original knowledge cut.
@@ -9,6 +30,10 @@ A daily policy uses `ONE_DAY`, explicit configured annualization, and MBDC's ver
 ## Certified analytical correction and current epoch
 
 A private certified command can carry a RevisionAuthority with a predecessor chain event ID, a SHA-256 digest of independently verified dependency evidence, its earliest knowledge instant and a REPLACE or WITHDRAW action. Only a separately authorized writer to the certified input may assert internal correction authority. Ordinary request and admission topics reject the statement. Broker source fencing is independently required. The cut worker validates that the referenced event is the current retained head for the same market cut, scope and policy. A conflicting or stale predecessor cannot select a branch, and ordinary same-market refresh cannot reactivate an authoritative withdrawal.
+
+Incompatible certified requests carrying the same applied authority digest trigger `CONFLICTING_AUTHORITY_OR_CAPTURE` and withdraw the retained head and its contract children. The previous committed events remain immutable. An independent authority statement can subsequently reconcile the withdrawn head.
+
+A certified correction also reconciles retained cuts whose attribution used the corrected chain as its baseline. The task preserves each dependent's original pricing inputs and either uses the corrected baseline or omits the unavailable attribution. The analytical as-of and current SQL reads withhold dependents that still cite an invalidated baseline while reprojection is pending.
 
 The chain and per-contract revisions publish in the existing Kafka transaction. Invalid inputs, deadlines and oversized outputs with a verified predecessor use a bounded compact withdrawal. If the compact record itself cannot be serialized or committed, the input transaction fails and remains replayable. SQL can observe the invalidation only after its chain projection catches up. Downstream readers should check their own committed prefix and current SQL epoch status. The authority applies to one market cut and does not establish that a different future-market cut is a revision of that observation.
 

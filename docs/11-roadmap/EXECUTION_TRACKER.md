@@ -1,5 +1,22 @@
 # Execution tracker
 
+## Prompt 10.1-F2 managed analytical corrections
+
+- [x] Verify local and remote baselines. QFAE started at `58673a2bf949efc62b3eb68f00528dc450fdce46` and MBDC at `fe8c35c646c8ac9dce1f49f003afe6994b464fc2`.
+- [x] Establish QFAE regression baseline with isolated Kafka and PostgreSQL. 182 passed, five skipped, zero failures or errors.
+- [x] Connect verified MBDC rate revisions to the scoped correction outbox, frozen-input Kafka recalculation, IV history and attribution succession. Add a known-correction SQL fence for missing or unprojected replacements.
+- [x] Verify the V17 upgrade, isolated Kafka transaction abort and retry, bounded IV supersession, premium attribution lineage, and two-expiry fail-closed selection against an actual PostgreSQL database.
+- [x] Verify interrupted running-app recovery within the capture window. The synthetic MBDC rate revision produced two durable scoped withdrawals, 12 same-market chain successors across two expiries, 10 repaired attribution outputs, and 24 contract successors after a hard stop. PostgreSQL returned all 12 original and all 12 corrected heads at their respective knowledge boundaries. Seven Kafka positions were preserved or advanced, including the source position at 282.
+- [x] Verify missing retained evidence. An earlier fixture delivered both withdrawals with zero reconstructed successors outside the five-minute capture window.
+- [x] Extend the running fixture past the live IV minimum. The controlled sequence produced 60 available comparisons before another verified MBDC rate revision and 30 available repriced comparison successors after it.
+- [x] Complete QFAE regression with the isolated Kafka, PostgreSQL, and load opt-ins. Of 188 discovered tests, 184 passed, four skipped, and none failed or errored. All three independent oracle outputs match F1. Offline Spring Boot packaging passed in an isolated staged-tree export.
+
+The final concurrent 2,000-source-record ingress smoke offered 657.3/s, committed 597.7 shard dispositions/s (about 298.9 input equivalents/s at two shards), and measured 5.10 s p99. An earlier run offered 999.6/s, committed 904.9 shard dispositions/s, and measured 2.63 s p99. These runs do not isolate the cause of the difference. Sustained capacity and full analytical throughput remain unqualified.
+
+The supported automatic dependency path covers managed same-observation rate corrections. A certified withdrawal or replacement also reconciles direct retained attribution dependents. Verified pinned specification incompatibility and missing managed evidence withhold current output. Standalone calendar changes are currently picked up when the F1 daily work path next requests calendar evidence. Calendar-only daily revision triggers remain open. After a later rate observation supersedes an earlier date, the current MBDC lookup alone cannot attest whether an older date received another revision. Historical IV or attribution reconstruction beyond the retained, evidenced inputs remains unavailable.
+
+See the [managed correction contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#managed-correction-replay-and-attribution-lineage). MBDC remains frozen. The work does not change the existing private shadow serving-authority boundary.
+
 ## Prompt 10.1-F1 upstream evidence
 
 - [x] Establish clean local and remote baselines and audit correction payloads, legacy schedule and live calculation paths.

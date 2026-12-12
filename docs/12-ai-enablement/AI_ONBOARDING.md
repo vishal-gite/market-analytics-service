@@ -2,6 +2,8 @@
 
 This document applies to Quantitative Financial Analytics Engine (QFAE), Service 2.
 
+For managed analytical corrections, follow the [retained replay and lineage contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#managed-correction-replay-and-attribution-lineage). Keep the original market capture and causal prefix separate from the later reference knowledge boundary. `ShadowReferenceRefresh` issues durable correction work and `ChainCutCoordinator` owns frozen inputs, valuation, IV history and atomic Kafka publication.
+
 Read the [adversarial review dispositions](../11-roadmap/EXECUTION_TRACKER.md#adversarial-review-of-prompts-6-and-7) for current numerical, volatility and restart acceptance evidence.
 
 Read the [Prompt 7 ledger](../11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3) before integrating a volatility or surface caller. Research inputs require explicit calendar and knowledge evidence.

@@ -1,5 +1,9 @@
 # Testing and operational acceptance
 
+## Managed replay and correction fences
+
+Enable `qfae.shadow.kafka-test` and `qfae.chain.projection-test` against a disposable PostgreSQL `qfae_chain_test` database. Run `ShadowReferenceRefreshTest`, `ShadowKafkaRuntimeTest`, `ShadowChainProjectionPostgresTest` and `LiveIvHistoryTest`. Verify durable work retry, committed same-market replacements, exact source inputs, revised attribution lineage, compact withdrawal and the nanosecond analytical as-of fence. `LiveIvHistoryTest` checks prior-only rank and percentile before and after sample supersession. Use the Batch 2 through 4 oracles for numerical parity.
+
 ## F1 evidence fixtures
 
 `CandleEvidenceTopologyTest` drives actual topology sources, private control replies and immutable output for a missing base, a missing intermediate prefix, provider mismatch, idempotent delivery, verified weekend adjacency and corrected previous close. MBDC's PostgreSQL fixture exercises V25 evidence and V44 session knowledge cuts. Review runtime evidence separately from TopologyTestDriver coverage.

@@ -3,6 +3,7 @@ package com.qfae.ingestion.shadow;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -202,6 +203,31 @@ class ShadowChainProjectionPostgresTest {
         jdbc.update("INSERT INTO shadow_reference_head(scope, status) VALUES (?, 'REFERENCE_UNAVAILABLE')", scopes[2]);
         assertTrue(jdbc.queryForList(live, java.math.BigDecimal.class, scopes, "fixture-config", cut.getEpochSecond(),
                 cut.getNano(), cut.getEpochSecond(), cut.getNano()).isEmpty());
+
+        var correctedAt = cut.plusSeconds(1);
+        var predecessor = new UUID(3, 3);
+        var corrected = new UUID(3, 4);
+        jdbc.update("""
+                INSERT INTO shadow_reference_evidence(scope, evidence_id, content_id, acquired_at, evidence)
+                VALUES (?, 'corrected-tenor', 'corrected-content', statement_timestamp(), '{}'::jsonb)
+                """, scopes[2]);
+        jdbc.update("""
+                UPDATE shadow_reference_head SET evidence_id = 'corrected-tenor', status = 'AVAILABLE',
+                    valid_until = statement_timestamp() + interval '1 minute' WHERE scope = ?
+                """, scopes[2]);
+        jdbc.update("""
+                INSERT INTO shadow_chain_observation(event_id, scope, market_second, market_nano, knowledge_second,
+                    knowledge_nano, supersedes_event_id, payload)
+                SELECT ?, scope, market_second, market_nano, ?, ?, event_id,
+                    jsonb_set(payload, '{carryEvidence,rateRef}', '"mbdc:corrected-tenor"')
+                FROM shadow_chain_observation WHERE event_id = ?
+                """, corrected, correctedAt.getEpochSecond(), correctedAt.getNano(), predecessor);
+        assertTrue(jdbc.queryForList("SELECT event_id FROM shadow_chain_latest_eligible WHERE scope = ANY(?)", UUID.class,
+                (Object) scopes).containsAll(List.of(new UUID(3, 1), new UUID(3, 2), corrected)));
+        assertTrue(jdbc.queryForList(live, java.math.BigDecimal.class, scopes, "fixture-config", cut.getEpochSecond(),
+                cut.getNano(), correctedAt.getEpochSecond(), correctedAt.getNano()).isEmpty());
+        assertEquals(2, jdbc.queryForList(live, java.math.BigDecimal.class, java.util.Arrays.copyOf(scopes, 2),
+                "fixture-config", cut.getEpochSecond(), cut.getNano(), cut.getEpochSecond(), cut.getNano()).size());
         jdbc.update("UPDATE shadow_chain_observation SET payload = jsonb_set(payload, '{referenceSnapshotId}', '\"other\"') WHERE event_id = ?",
                 new UUID(3, 3));
         assertTrue(jdbc.queryForList(query, java.math.BigDecimal.class, scopes, "fixture-config", cut.getEpochSecond(), cut.getNano(),

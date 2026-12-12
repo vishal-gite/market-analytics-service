@@ -1,5 +1,9 @@
 # Numerical validation standard
 
+## Corrected attribution and IV comparisons
+
+Managed correction replay retains the original pricing observations and recalculates at their recorded market cuts. `ShadowKafkaRuntimeTest` verifies the corrected call and put baseline revision identities and compares exact repricing and Taylor terms within the existing 2e-12 INR/unit fixture tolerance. `LiveIvHistoryTest` checks that one superseded input changes the prior-only percentile from 0.5 to zero and changes rank from 0.5 to −1.5. IV rank here retains the existing unclamped definition. The independent Batch 2 through 4 oracles continue to cover the unchanged numerical formulas, including fixed-forward Black-76.
+
 ## Daily session observations
 
 An opt-in daily volatility window uses exact trading-session intervals and ordered calendar evidence from MBDC. Its configured periods per year apply per verified session. Consecutive trading sessions can cross verified closures. Close-to-close returns and the Yang–Zhang overnight term use the preceding eligible session close. The other OHLC estimators use the admitted within-session bars. A partial window exposes its observed coverage and keeps incomplete window estimates unavailable. The Friday-close correction fixture compares against independent log-return standard deviation with a tolerance of 1e-14.
