@@ -1,8 +1,8 @@
 # Quantitative Financial Analytics Engine (QFAE)
 
-Batch 4 has an opt-in private shadow path for configured chain cuts and intraday realized volatility. A chain cut can qualify for point-in-time use over the retained Kafka input when the causal broker fences and valuation checks pass. Configured quote changes and finalized or corrected candles can schedule bounded calculations. The legacy path retains production authority. [Implementation and gates](docs/11-roadmap/EXECUTION_TRACKER.md#prompt-9-causal-batch-4-work)
+The opt-in private shadow path handles configured chain cuts and intraday and daily realized volatility. A chain cut can qualify for point-in-time use over retained Kafka input when causal fences and valuation checks pass. Managed reference and calendar evidence can trigger bounded reconciliation. The legacy path retains production authority. See the [current gaps and evidence](docs/quantitative-specification/IMPLEMENTATION_GAP_ANALYSIS.md#pre-102a-scope-decision).
 
-Quantitative Financial Analytics Engine (QFAE) is Service 2. QFAE produces deterministic pricing, Greeks, volatility, futures, option-chain and liquidity analytics. Service 3 owns point-in-time features and training datasets. Service 4 owns forecasting and model training. Strategy execution and order placement belong downstream. See the [deployment migration runbook](docs/09-operations/CONFIGURATION_REFERENCE.md#service-identity-and-compatibility).
+Quantitative Financial Analytics Engine (QFAE) is Service 2. QFAE produces deterministic pricing, Greeks, volatility, futures, option-chain and liquidity analytics. Service 3 owns point-in-time features and training datasets. Service 4 owns forecasting and model training. Later services own decision support, independent risk and model evaluation. Order placement, automated trading and portfolio management are outside the product scope. See the [deployment migration runbook](docs/09-operations/CONFIGURATION_REFERENCE.md#service-identity-and-compatibility).
 
 The adversarial review tightened IV conditioning, futures maturity, calculation cuts, corrected-bar lineage and shadow recovery. Verification and release gates are recorded in the [execution tracker](docs/11-roadmap/EXECUTION_TRACKER.md#adversarial-review-of-prompts-6-and-7).
 
@@ -18,7 +18,9 @@ flowchart LR
   A --> C["S3 — point-in-time features and labels"]
   B --> C
   C --> D["S4 — probabilistic forecasting"]
-  D --> E["Later strategy, risk and execution"]
+  D --> E["S5 — strategy and decision intelligence"]
+  E --> F["S6 — independent risk management"]
+  D --> G["S7 — model evaluation and learning"]
 ```
 
 This diagram shows platform responsibilities. It does not imply deployment or runtime acceptance for every arrow. Five- and fifteen-minute forecast horizons belong to downstream configuration.

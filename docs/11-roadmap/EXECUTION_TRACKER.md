@@ -1,5 +1,12 @@
 # Execution tracker
 
+## Pre-10.2A targeted review
+
+- [x] Verify both published F2 revisions, local working-tree integrity and the F2 closure archive. The [current scope assessment](../quantitative-specification/IMPLEMENTATION_GAP_ANALYSIS.md#pre-102a-scope-decision) records the per-gate re-evaluation and evidence levels.
+- [x] Inventory provider constraints, Service 3 dependencies, and [representative workloads](../architecture/PERFORMANCE_ARCHITECTURE.md#pre-102a-qualification-workload).
+- [ ] Close strict series rate selection (Q-G01), incomplete daily correction reconciliation (Q-G02) and restored legacy IV lineage (Q-G03) under separately authorized remediation. Verify the representative two-service cohort and restart path (Q-G04).
+- [ ] Start Prompt 10.2A after the correctness conditions in the [roadmap](../architecture/IMPLEMENTATION_ROADMAP.md#pre-102a-decision-and-order) are met. Historical bulk replay (Q-G05) stays in Prompt 11.
+
 ## Prompt 10.1-F2 managed analytical corrections
 
 - [x] Verify local and remote baselines. QFAE started at `58673a2bf949efc62b3eb68f00528dc450fdce46` and MBDC at `fe8c35c646c8ac9dce1f49f003afe6994b464fc2`.

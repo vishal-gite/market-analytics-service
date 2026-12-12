@@ -1,5 +1,17 @@
 # Service 2 implementation roadmap
 
+## Pre-10.2A decision and order
+
+The [current gap assessment](../quantitative-specification/IMPLEMENTATION_GAP_ANALYSIS.md#pre-102a-scope-decision) is the scope decision for advancing to performance engineering. It preserves the bounded F1/F2 capabilities and identifies three concrete correctness gaps. This assessment authorizes documentation only.
+
+1. Establish strict series rate admissibility and latest effective selection with PostgreSQL evidence. Confirm the existing QFAE exact-date correction and history semantics. If an upstream compatibility change is necessary, review and publish the smallest MBDC change before updating QFAE. See Q-G01.
+2. Repair positively contradicted retained daily windows with incomplete replacement evidence and fail closed on unknown IV provenance at upgrade. Both workstreams can reuse the existing private owner topology and immutable projections. See Q-G02 and Q-G03.
+3. Pin the corrected compatible baselines. Validate current/as-of/observed-prefix and unaffected-scope behavior across isolated Kafka/SQL, two owners and an application restart. Qualify the NIFTY/BANKNIFTY cohort and scope proofs with synthetic evidence first. Treat genuine provider and deployed-data limitations as explicit restrictions. See Q-G04.
+4. Begin Prompt 10.2A only after those correctness gates close. Run the [workload ladder](PERFORMANCE_ARCHITECTURE.md#pre-102a-qualification-workload), profile the existing system, then choose measurable experiments. Track upper tiers separately from the initial 1,000/s sustained qualification gate.
+5. Prompt 11 owns revision-pinned historical selection and bulk processing. Validate per-contract coverage and actual availability before Service 3 integration. Service 3 then owns features, continuous futures and labels, with downstream modeling, strategies, risk and learning in their own services.
+
+Keep existing freeze and authority boundaries. Excluded from this assessment are production code, migrations, subscriptions, new providers/paid feeds, new infrastructure, production authority or offset changes and optimization. Subsequent scope excludes creating synthetic quote retractions, unsupported order-flow/signed dealer assertions, guaranteed profitability, portfolio/order execution and selecting a replacement language or stream processor before evidence. Optional market context and additional analytics need evidence of predictive or operational usefulness and a separately approved scope.
+
 Prompt 11 traceability queue includes futures rollover and expiry-wise OI migration, price/OI classifications, the ATM straddle implied-move proxy, horizon-matched IV and realized volatility, volatility risk-premium proxies, expiry-sensitive repricing and joint spot/volatility/time scenarios, volume profile, and eligible participant positioning. Reconcile each with source evidence and existing deterministic scope before implementation. Cost-aware strategy evaluation, risk of ruin, and independent abstention belong to downstream strategy and risk services.
 
 Prompt 7 establishes caller-owned Batch 3 calculations. Coherent chain scheduling and archival/reprocessing remain in their subsequent approved batches. [Requirement ledger](../11-roadmap/EXECUTION_TRACKER.md#prompt-7-remediation-and-batch-3)
