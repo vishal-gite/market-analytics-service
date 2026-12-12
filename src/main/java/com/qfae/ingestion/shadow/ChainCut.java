@@ -16,7 +16,11 @@ record ChainCut(String epoch, UUID underlying, String exchange, String segment, 
     enum RevisionAction { REPLACE, WITHDRAW }
 
     /** Statement from the privileged certified control path. It never represents a broker quote retraction. */
-    record RevisionAuthority(UUID predecessorEvent, String evidenceId, Instant knownAt, RevisionAction action) {
+    record RevisionAuthority(UUID predecessorEvent, String evidenceId, Instant knownAt, RevisionAction action,
+                             Boolean dependenciesOnly) {
+        RevisionAuthority(UUID predecessorEvent, String evidenceId, Instant knownAt, RevisionAction action) {
+            this(predecessorEvent, evidenceId, knownAt, action, null);
+        }
         RevisionAuthority {
             Objects.requireNonNull(predecessorEvent);
             Objects.requireNonNull(knownAt);

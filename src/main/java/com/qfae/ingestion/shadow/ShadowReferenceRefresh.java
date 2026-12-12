@@ -94,6 +94,7 @@ final class ShadowReferenceRefresh implements AutoCloseable {
     record Head(String id, String content, Instant checkedAt, Instant acquiredAt, Instant validUntil,
                 String document, Instant requestedAt) {}
     private record Withdrawal(String scope, String id, String reason, Instant knownAt, byte[] correction) {}
+    private final Map<String, LocalDate> historicalCursor = new java.util.HashMap<>();
 
     ShadowReferenceRefresh(ShadowRuntime runtime, ObjectMapper json, JdbcTemplate jdbc, MeterRegistry metrics,
             @Value("${qfae.upstream.market-data-service.base-url:http://localhost:8080}") String url,
@@ -171,7 +172,7 @@ final class ShadowReferenceRefresh implements AutoCloseable {
         }
         Evidence fetched;
         try {
-            fetched = acquire(scope, started);
+            fetched = acquire(scope, started, key);
         } catch (RuntimeException | IOException unavailable) {
             update(key, started, scope.expiry(), null);
             metrics.counter("qfae.shadow.reference.refresh", "result", "unavailable").increment();
@@ -180,6 +181,11 @@ final class ShadowReferenceRefresh implements AutoCloseable {
         var head = update(key, started, scope.expiry(), fetched);
         if (head == null || head.id() == null) return;
         metrics.counter("qfae.shadow.reference.refresh", "result", "available").increment();
+        try {
+            refreshOlderRate(key, fetched.rate().observationDate(), started, scope.expiry());
+        } catch (RuntimeException | IOException unavailable) {
+            metrics.counter("qfae.shadow.reference.refresh", "result", "historical_unavailable").increment();
+        }
         Instant now = clock.instant();
         if (!now.isBefore(head.validUntil()) || !now.isBefore(scope.expiry())) return;
         try {
@@ -322,11 +328,19 @@ final class ShadowReferenceRefresh implements AutoCloseable {
         }
     }
 
-    private Evidence acquire(ChainCut.Automatic scope, Instant boundary) throws IOException {
+    private Evidence acquire(ChainCut.Automatic scope, Instant boundary, String scopeKey) throws IOException {
         var rateDocument = get("/api/v1/reference-data/risk-free-rate/{id}?asOf={at}&maxAge={age}",
                 rateSeries, boundary, maxRateAge);
         if (!"AVAILABLE".equals(rateDocument.path("availabilityStatus").asText())) throw new IllegalArgumentException("Stale rate");
         var rate = json.treeToValue(rateDocument.path("observation"), Rate.class);
+        var latest = readLastVerified(scopeKey);
+        if (latest != null) {
+            var last = json.readValue(latest.document(), Evidence.class).rate();
+            if (rate.observationDate().isBefore(last.observationDate())) {
+                // A fresh late import can be the most recently available row without being the current observation date.
+                rate = exactRate(last.observationDate(), boundary);
+            }
+        }
         rate.continuous(boundary, rateSeries, maxRateAge);
         var expiryDate = scope.expiry().atZone(MARKET_ZONE).toLocalDate();
         if (!"NSE".equals(scope.exchange()) || !List.of("NFO", "FNO", "NSE_FNO").contains(scope.segment())) {
@@ -372,6 +386,71 @@ final class ShadowReferenceRefresh implements AutoCloseable {
             checkSpecification(specs.get(b.canonicalId()), b, boundary);
         }
         return new Evidence(rate, List.copyOf(specs.values()), expirySession, scope.carry());
+    }
+
+    private Rate exactRate(LocalDate date, Instant boundary) throws IOException {
+        var result = get("/api/v1/reference-data/risk-free-rate/{series}/observations/{date}?knownBy={at}&maxAge={age}",
+                rateSeries, date, boundary, maxRateAge);
+        if (!"AVAILABLE".equals(result.path("availabilityStatus").asText())) throw new IllegalArgumentException("No exact rate evidence");
+        var rate = json.treeToValue(result.path("observation"), Rate.class);
+        if (!date.equals(rate.observationDate())) throw new IllegalArgumentException("Exact rate date differs");
+        rate.continuous(boundary, rateSeries, maxRateAge);
+        return rate;
+    }
+
+    private void refreshOlderRate(String scope, LocalDate currentDate, Instant started, Instant expiry) throws IOException {
+        var cursor = historicalCursor.getOrDefault(scope, currentDate);
+        var candidates = jdbc.query("""
+                SELECT evidence_id, content_id, acquired_at, evidence::text
+                FROM shadow_reference_evidence
+                WHERE scope = ? AND evidence #>> '{rate,observationDate}' < ?
+                  AND acquired_at >= ?
+                ORDER BY evidence #>> '{rate,observationDate}' DESC,
+                    (evidence #>> '{rate,revision}')::integer DESC, acquired_at DESC, evidence_id
+                LIMIT 1
+                """, (rs, row) -> new Head(rs.getString(1), rs.getString(2), null, instant(rs, 3), null, rs.getString(4), null),
+                scope, cursor.toString(), sqlTime(started.minus(maxRateAge).minus(Duration.ofDays(2))));
+        if (candidates.isEmpty()) {
+            historicalCursor.remove(scope);
+            return;
+        }
+        var previous = candidates.getFirst();
+        var before = json.readValue(previous.document(), Evidence.class);
+        var date = before.rate().observationDate();
+        historicalCursor.put(scope, date);
+        var rate = exactRate(date, started);
+        var incoming = new Evidence(rate, before.specifications(), before.expirySession(), before.assumption());
+        if (!rateCorrection(before, incoming)) return;
+        Instant acquired = clock.instant();
+        String content = CutIdentity.hash(incoming);
+        String id = CutIdentity.hash(scope, content, acquired);
+        String history = before.ivHistoryIdentity() == null ? "mbdc:" + previous.id() : before.ivHistoryIdentity();
+        var carry = new ChainCut.Carry(rate.continuous(acquired, rateSeries, maxRateAge), before.assumption().yield(),
+                "mbdc:" + id, before.assumption().yieldRef(), rate.effectiveDate().atStartOfDay(MARKET_ZONE).toInstant(),
+                expiry, acquired, history);
+        var contracts = before.specifications().stream().map(spec -> UUID.fromString(spec.path("canonicalInstrumentId").asText()))
+                .distinct().sorted().toList();
+        var document = json.writeValueAsString(new Evidence(rate, before.specifications(), before.expirySession(), before.assumption(), history));
+        transactions.executeWithoutResult(status -> {
+            // Serialize with live refresh and with other observers of this scope.
+            var active = read(scope, true);
+            if (active == null || !Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM shadow_reference_evidence WHERE scope = ? AND evidence_id = ?
+                    AND evidence #>> '{rate,observationDate}' > ?) AND NOT EXISTS (
+                        SELECT 1 FROM shadow_reference_withdrawal WHERE scope = ? AND evidence_id = ? AND correction IS NOT NULL)
+                    """, Boolean.class, scope, active.id(), date.toString(), scope, previous.id()))) return;
+            var command = new ChainCutCoordinator.ReferenceRevision(deployment.epoch(), "mbdc:" + previous.id(),
+                    history, acquired, carry, equivalentReferences(scope, previous), contracts);
+            try {
+                withdraw(scope, previous.id(), acquired, "HISTORICAL_RATE_CORRECTED", json.writeValueAsString(command));
+            } catch (IOException invalid) {
+                throw new IllegalStateException("Cannot encode verified historical correction", invalid);
+            }
+            jdbc.update("""
+                    INSERT INTO shadow_reference_evidence(scope, evidence_id, content_id, acquired_at, evidence)
+                    VALUES (?, ?, ?, ?, ?::jsonb)
+                    """, scope, id, content, sqlTime(acquired), document);
+        });
     }
 
     static void checkSpecification(JsonNode spec, CanonicalObservation.Binding b, Instant boundary) {
@@ -488,18 +567,21 @@ final class ShadowReferenceRefresh implements AutoCloseable {
                     ? new ChainCut.Carry(rate.continuous(acquired, rateSeries, maxRateAge), incoming.assumption().yield(),
                             "mbdc:" + id, incoming.assumption().yieldRef(), rate.effectiveDate().atStartOfDay(MARKET_ZONE).toInstant(),
                             until, acquired, "mbdc:" + id) : null;
-            var equivalent = jdbc.queryForList("""
-                    SELECT 'mbdc:' || evidence_id FROM shadow_reference_evidence
-                    WHERE scope = ? AND content_id = ? AND evidence_id <> ?
-                    ORDER BY acquired_at DESC, evidence_id LIMIT 32
-                    """, String.class, scope, previous.content(), previous.id());
             var command = new ChainCutCoordinator.ReferenceRevision(deployment.epoch(), "mbdc:" + previous.id(),
                     before.ivHistoryIdentity() == null ? "mbdc:" + previous.id() : before.ivHistoryIdentity(),
-                    acquired, replacement, equivalent);
+                    acquired, replacement, equivalentReferences(scope, previous));
             return json.writeValueAsString(command);
         } catch (IOException invalid) {
             throw new IllegalStateException("Cannot encode verified dependency correction", invalid);
         }
+    }
+
+    private List<String> equivalentReferences(String scope, Head previous) {
+        return jdbc.queryForList("""
+                SELECT 'mbdc:' || evidence_id FROM shadow_reference_evidence
+                WHERE scope = ? AND content_id = ? AND evidence_id <> ?
+                ORDER BY acquired_at DESC, evidence_id LIMIT 32
+                """, String.class, scope, previous.content(), previous.id());
     }
 
     private void withdraw(String scope, String id, Instant knownAt, String reason) {

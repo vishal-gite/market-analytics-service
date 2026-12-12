@@ -73,6 +73,24 @@ class LiveIvHistoryTest {
     }
 
     @Test
+    void withdrawingOneCertifiedSourceChainLeavesIndependentSamplesAvailable() {
+        var first = new UUID(1, 1);
+        var second = new UUID(1, 2);
+        var old = LiveIvHistory.evaluate(POLICY, "policy", null, sample(1, 1, 1, .20, PremiumSource.MID),
+                "same-reference", first, false);
+        var other = LiveIvHistory.evaluate(POLICY, "policy", old.state(), sample(2, 2, 2, .30, PremiumSource.MID),
+                "same-reference", second, false);
+        var current = sample(3, 3, 3, .25, PremiumSource.MID);
+        var original = LiveIvHistory.evaluate(POLICY, "policy", other.state(), current, "same-reference", false);
+        assertThat(original.comparison().inputChainEvents()).containsExactly(first, second);
+        var surviving = LiveIvHistory.withoutChain(other.state(), first);
+        var revised = LiveIvHistory.evaluate(POLICY, "policy", surviving, withKnowledge(current, 4), "same-reference", true);
+        assertThat(revised.comparison().status()).isEqualTo("INSUFFICIENT_HISTORY");
+        assertThat(revised.comparison().inputChainEvents()).containsExactly(second);
+        assertThat(original.comparison().percentile()).isEqualTo(.5);
+    }
+
+    @Test
     void conflictingImmutableValuationCannotMutateHistoryAndPoliciesDoNotShareWatermarks() {
         var original = LiveIvHistory.evaluate(POLICY, "policy-a", null, sample(1, 1, 3, .20, PremiumSource.MID));
         var conflict = LiveIvHistory.evaluate(POLICY, "policy-a", original.state(), sample(1, 1, 3, .30, PremiumSource.MID));

@@ -26,19 +26,20 @@ final class LiveIvHistory {
             .comparing(PointInTimeIvHistory.Sample::valuationAt).thenComparing(PointInTimeIvHistory.Sample::valuationIdentity);
 
     record State(String policyId, Instant marketCut, Instant knowledgeCut, Instant lastObservation, UUID lastSourceId, Instant expiry,
-                 List<PointInTimeIvHistory.Sample> samples, Map<UUID, String> rateReferences) {
+                 List<PointInTimeIvHistory.Sample> samples, Map<UUID, String> rateReferences, Map<UUID, UUID> chainEvents) {
         State(String policyId, Instant marketCut, Instant knowledgeCut, Instant lastObservation, UUID lastSourceId, Instant expiry,
               List<PointInTimeIvHistory.Sample> samples) {
-            this(policyId, marketCut, knowledgeCut, lastObservation, lastSourceId, expiry, samples, Map.of());
+            this(policyId, marketCut, knowledgeCut, lastObservation, lastSourceId, expiry, samples, Map.of(), Map.of());
         }
 
         State {
             rateReferences = rateReferences == null ? Map.of() : Map.copyOf(rateReferences);
+            chainEvents = chainEvents == null ? Map.of() : Map.copyOf(chainEvents);
         }
     }
     record Comparison(String status, Policy policy, UUID valuationId, int sampleCount, Instant firstValuationAt,
                       Instant lastValuationAt, Double rank, Double percentile, String evidenceId,
-                      List<UUID> inputValuations, List<String> inputRateReferences) {}
+                      List<UUID> inputValuations, List<String> inputRateReferences, List<UUID> inputChainEvents) {}
     record Update(State state, Comparison comparison) {}
 
     static Update evaluate(Policy policy, String policyId, State prior, PointInTimeIvHistory.Sample current) {
@@ -47,6 +48,11 @@ final class LiveIvHistory {
 
     static Update evaluate(Policy policy, String policyId, State prior, PointInTimeIvHistory.Sample current,
                            String rateReference, boolean retainedReplay) {
+        return evaluate(policy, policyId, prior, current, rateReference, null, retainedReplay);
+    }
+
+    static Update evaluate(Policy policy, String policyId, State prior, PointInTimeIvHistory.Sample current,
+                           String rateReference, UUID chainEvent, boolean retainedReplay) {
         if (!current.eligible() || current.cohort().premiumSource() != com.qfae.pricing.service.AlignedOptionValuation.PremiumSource.MID) {
             return unavailable("INELIGIBLE", policy, policyId, current);
         }
@@ -79,10 +85,15 @@ final class LiveIvHistory {
         if (!repeated) samples.add(current);
         if (retainedReplay) samples.sort(SAMPLE_ORDER);
         var references = new java.util.HashMap<UUID, String>();
+        var chains = new java.util.HashMap<UUID, UUID>();
         if (prior != null) references.putAll(prior.rateReferences());
+        if (prior != null) chains.putAll(prior.chainEvents());
         var inputReferences = comparisonInputs.stream().map(sample -> references.get(sample.sourceIdentity()))
                 .filter(java.util.Objects::nonNull).distinct().sorted().toList();
+        var inputChains = comparisonInputs.stream().map(sample -> chains.get(sample.sourceIdentity()))
+                .filter(java.util.Objects::nonNull).distinct().sorted().toList();
         if (!repeated && rateReference != null) references.put(current.sourceIdentity(), rateReference);
+        if (!repeated && chainEvent != null) chains.put(current.sourceIdentity(), chainEvent);
         if (samples.size() > policy.maxSamples()) samples.removeFirst();
         boolean earlierReplay = retainedReplay && prior != null && current.valuationAt().isBefore(prior.marketCut());
         Instant latestKnowledge = prior != null && prior.knowledgeCut().isAfter(current.knownAt())
@@ -90,13 +101,13 @@ final class LiveIvHistory {
         return new Update(new State(policyId, earlierReplay ? prior.marketCut() : current.valuationAt(), latestKnowledge,
                 earlierReplay ? prior.lastObservation() : current.observedAt(),
                 earlierReplay ? prior.lastSourceId() : current.sourceIdentity(), current.cohort().expiry(), List.copyOf(samples),
-                referencesFor(samples, references)),
+                referencesFor(samples, references), referencesFor(samples, chains)),
                 new Comparison(comparison.status().name(), policy, current.valuationIdentity(), comparison.samples(),
                         comparisonInputs.isEmpty() ? null : comparisonInputs.getFirst().valuationAt(),
                         comparisonInputs.isEmpty() ? null : comparisonInputs.getLast().valuationAt(),
                         comparison.rank(), comparison.percentile(),
-                        CutIdentity.hash("live-mid-comparison-v2", policyId, policy, current, comparisonInputs, inputReferences),
-                        comparisonInputs.stream().map(PointInTimeIvHistory.Sample::valuationIdentity).toList(), inputReferences));
+                        CutIdentity.hash("live-mid-comparison-v3", policyId, policy, current, comparisonInputs, inputReferences, inputChains),
+                        comparisonInputs.stream().map(PointInTimeIvHistory.Sample::valuationIdentity).toList(), inputReferences, inputChains));
     }
 
     /** Unknown pre-upgrade provenance cannot certify that a sample survived a reference correction. */
@@ -110,31 +121,45 @@ final class LiveIvHistory {
             var reference = prior.rateReferences().get(sample.sourceIdentity());
             return reference != null && !withdrawn.test(reference);
         }).toList();
+        return retained(prior, samples);
+    }
+
+    static State withoutChain(State prior, UUID chainEvent) {
+        return retained(prior, prior.samples().stream().filter(sample -> {
+            var owner = prior.chainEvents().get(sample.sourceIdentity());
+            return owner != null && !chainEvent.equals(owner);
+        }).toList());
+    }
+
+    private static State retained(State prior, List<PointInTimeIvHistory.Sample> samples) {
         return new State(prior.policyId(), prior.marketCut(), prior.knowledgeCut(), prior.lastObservation(),
-                prior.lastSourceId(), prior.expiry(), samples, referencesFor(samples, prior.rateReferences()));
+                prior.lastSourceId(), prior.expiry(), samples, referencesFor(samples, prior.rateReferences()),
+                referencesFor(samples, prior.chainEvents()));
     }
 
     static State merge(Policy policy, State transferred, State current) {
         if (!current.policyId().equals(transferred.policyId())) return current;
         var samples = new java.util.LinkedHashMap<UUID, PointInTimeIvHistory.Sample>();
         var references = new java.util.HashMap<>(current.rateReferences());
+        var chains = new java.util.HashMap<>(current.chainEvents());
         current.samples().forEach(sample -> samples.put(sample.sourceIdentity(), sample));
         for (var sample : transferred.samples()) {
             var present = samples.get(sample.sourceIdentity());
             if (present == null || sample.valuationAt().isBefore(present.valuationAt())) {
                 samples.put(sample.sourceIdentity(), sample);
                 references.put(sample.sourceIdentity(), transferred.rateReferences().get(sample.sourceIdentity()));
+                chains.put(sample.sourceIdentity(), transferred.chainEvents().get(sample.sourceIdentity()));
             }
         }
         var from = current.marketCut().minusSeconds(policy.lookbackSeconds());
         var ordered = samples.values().stream().filter(sample -> !sample.valuationAt().isBefore(from)).sorted(SAMPLE_ORDER).toList();
         var kept = ordered.subList(Math.max(0, ordered.size() - policy.maxSamples()), ordered.size());
         return new State(current.policyId(), current.marketCut(), current.knowledgeCut(), current.lastObservation(),
-                current.lastSourceId(), current.expiry(), List.copyOf(kept), referencesFor(kept, references));
+                current.lastSourceId(), current.expiry(), List.copyOf(kept), referencesFor(kept, references), referencesFor(kept, chains));
     }
 
-    private static Map<UUID, String> referencesFor(List<PointInTimeIvHistory.Sample> samples, Map<UUID, String> references) {
-        var filtered = new java.util.HashMap<UUID, String>();
+    private static <T> Map<UUID, T> referencesFor(List<PointInTimeIvHistory.Sample> samples, Map<UUID, T> references) {
+        var filtered = new java.util.HashMap<UUID, T>();
         for (var sample : samples) {
             var reference = references.get(sample.sourceIdentity());
             if (reference != null) filtered.put(sample.sourceIdentity(), reference);
@@ -144,7 +169,7 @@ final class LiveIvHistory {
 
     private static Update unavailable(String status, Policy policy, String policyId, PointInTimeIvHistory.Sample current) {
         return new Update(null, new Comparison(status, policy, current.valuationIdentity(), 0, null, null, null, null,
-                CutIdentity.hash("live-mid-comparison-unavailable-v1", status, policyId, policy, current), List.of(), List.of()));
+                CutIdentity.hash("live-mid-comparison-unavailable-v1", status, policyId, policy, current), List.of(), List.of(), List.of()));
     }
 
     static boolean retired(State state, Policy policy, Instant now) {

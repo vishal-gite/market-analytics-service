@@ -278,7 +278,7 @@ final class ShadowRuntime implements SmartLifecycle, HealthIndicator {
         KafkaStreams current = streams;
         streams = null;
         if (current != null) {
-            current.close(Duration.ofSeconds(15));
+            current.close(new KafkaStreams.CloseOptions().timeout(Duration.ofSeconds(15)).leaveGroup(true));
         }
         if (kafkaMetrics != null) {
             kafkaMetrics.close();

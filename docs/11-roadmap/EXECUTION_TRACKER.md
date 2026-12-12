@@ -13,9 +13,15 @@
 
 The final concurrent 2,000-source-record ingress smoke offered 657.3/s, committed 597.7 shard dispositions/s (about 298.9 input equivalents/s at two shards), and measured 5.10 s p99. An earlier run offered 999.6/s, committed 904.9 shard dispositions/s, and measured 2.63 s p99. These runs do not isolate the cause of the difference. Sustained capacity and full analytical throughput remain unqualified.
 
-The supported automatic dependency path covers managed same-observation rate corrections. A certified withdrawal or replacement also reconciles direct retained attribution dependents. Verified pinned specification incompatibility and missing managed evidence withhold current output. Standalone calendar changes are currently picked up when the F1 daily work path next requests calendar evidence. Calendar-only daily revision triggers remain open. After a later rate observation supersedes an earlier date, the current MBDC lookup alone cannot attest whether an older date received another revision. Historical IV or attribution reconstruction beyond the retained, evidenced inputs remains unavailable.
+### F2 closure
 
-See the [managed correction contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#managed-correction-replay-and-attribution-lineage). MBDC remains frozen. The work does not change the existing private shadow serving-authority boundary.
+- [x] Add shard-owned calendar rechecks that can correct a retained daily window without another candle. A witnessed closure withholds the prior valuation at the later knowledge cut.
+- [x] Add the narrow MBDC exact-date rate endpoint at `80ebf35f2988bbca402658c9284dfc5c73e76418`. QFAE acquires verified earlier-date replacements independently of the active lease and introduces V18 for the historical lookup and IV lineage fence.
+- [x] Reconcile retained midpoint comparisons and their explicit chain-event lineage after certified valuation supersession. A correction can remove a prior sample or re-admit it once from eligible pricing inputs.
+- [x] Verify historical correction through a two-instance Kafka ownership handoff, in addition to the earlier hard-stop running-app evidence.
+- [x] Verify QFAE with the real PostgreSQL and Kafka opt-ins. The final run discovered 189 tests, passed 185 and skipped four, with zero failures or errors. Packaging and all three independent numerical oracles passed. The concurrent ingress smoke offered 997.0 input records/s, committed 296.2 shard dispositions/s, and measured 11.38 s p99. It establishes functional throughput observations only.
+
+The supported reconstruction uses retained, evidenced source inputs. Without those inputs the result is withheld. Provider quote snapshots still carry no native evidence of retraction. The private shadow authority and legacy serving boundary are described in the [managed correction contract](../architecture/DATA_AND_EVENT_CONTRACTS.md#managed-correction-replay-and-attribution-lineage).
 
 ## Prompt 10.1-F1 upstream evidence
 

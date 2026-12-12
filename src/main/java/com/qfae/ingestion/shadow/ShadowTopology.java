@@ -34,6 +34,9 @@ final class ShadowTopology {
     private static final List<String> PROCESSORS = List.of("decode-v1", "route-v1", "context-owner-v1", "shard-owner-v1");
     private static final Duration CANDLE_RETENTION = Duration.ofDays(7);
     private static final String DAILY_CANDLES = "daily-candle-versions-v1";
+    private static final String DAILY_CALENDAR = "daily-calendar-watch-v1";
+    private static final Duration CALENDAR_RECHECK = Duration.ofMinutes(5);
+    private static final int MAX_CALENDAR_WATCHES = 512;
     private static final Duration DAILY_RETENTION = Duration.ofDays(64);
     static final String EVIDENCE_HEADER = "qfae-candle-evidence-v1";
 
@@ -147,7 +150,9 @@ final class ShadowTopology {
                     Serdes.ByteArray().serializer(), "shard-owner-v1");
         }
         if (dailyWindows) topology.addStateStore(Stores.windowStoreBuilder(Stores.persistentWindowStore(DAILY_CANDLES,
-                DAILY_RETENTION, Duration.ofMillis(1), false), Serdes.String(), Serdes.ByteArray()), "shard-owner-v1");
+                DAILY_RETENTION, Duration.ofMillis(1), false), Serdes.String(), Serdes.ByteArray()), "shard-owner-v1")
+                .addStateStore(Stores.keyValueStoreBuilder(Stores.persistentKeyValueStore(DAILY_CALENDAR),
+                        Serdes.String(), Serdes.ByteArray()), "shard-owner-v1");
         if (!volatilityPolicies.isEmpty()) {
             topology.addSink("volatility-work-v1", additions.volatilityWork(), Serdes.String().serializer(),
                             Serdes.ByteArray().serializer(), "shard-owner-v1")
@@ -441,10 +446,14 @@ final class ShadowTopology {
         }
     }
 
+    private record CalendarWatch(CandleEvidenceControl.Job job, Instant nextCheck) {}
+
     private final class ShardOwner extends Stage {
         private ShardQuoteStore quotes;
         private WindowStore<String, byte[]> candles;
         private WindowStore<String, byte[]> dailyCandles;
+        private KeyValueStore<String, byte[]> calendarWatches;
+        private String calendarCursor;
         private KeyValueStore<String, Long> prefixes;
         private KeyValueStore<String, Long> dirtyCuts;
 
@@ -457,7 +466,12 @@ final class ShadowTopology {
             super.init(context);
             quotes = new ShardQuoteStore(context.getStateStore(TIMELINES), context.getStateStore(QUOTE_COUNTS), history);
             candles = context.getStateStore(CANDLES);
-            if (dailyWindows) dailyCandles = context.getStateStore(DAILY_CANDLES);
+            if (dailyWindows) {
+                dailyCandles = context.getStateStore(DAILY_CANDLES);
+                calendarWatches = context.getStateStore(DAILY_CALENDAR);
+                context.schedule(Duration.ofSeconds(30), org.apache.kafka.streams.processor.PunctuationType.WALL_CLOCK_TIME,
+                        ignored -> refreshDailyCalendars());
+            }
             prefixes = context.getStateStore(PROGRESS);
             if (!autoCuts.isEmpty()) {
                 dirtyCuts = context.getStateStore(DIRTY_CUTS);
@@ -847,8 +861,52 @@ final class ShadowTopology {
                 var date = last.bucketStartTime().atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalDate();
                 var daily = new CandleEvidenceControl.DailyRequest(binding.canonicalId(), binding.provider(), segment, date,
                         last.bucketEndTime(), policy.bars(), known);
-                send("candle-evidence-v1", route, new CandleEvidenceControl.Job(route, coordinate().partition(),
-                        fingerprint, null, daily), known.toEpochMilli());
+                var job = new CandleEvidenceControl.Job(route, coordinate().partition(), fingerprint, null, daily);
+                String watchKey = route + "/" + daily.instrument() + "/" + daily.provider() + "/" + daily.count()
+                        + "/" + daily.marketCut();
+                if (daily.marketCut().isAfter(known.minus(VolatilityCutWork.revisionRetention()))) {
+                    if (calendarWatches.get(watchKey) != null || calendarWatchHasRoom()) {
+                        calendarWatches.put(watchKey, encode(new CalendarWatch(job, known.plus(CALENDAR_RECHECK))));
+                    } else dailyUnavailable(daily, "DAILY_CALENDAR_WATCH_CAPACITY");
+                }
+                send("candle-evidence-v1", route, job, known.toEpochMilli());
+            }
+        }
+
+        private boolean calendarWatchHasRoom() {
+            try (var entries = calendarWatches.all()) {
+                for (int count = 0; count < MAX_CALENDAR_WATCHES; count++) {
+                    if (!entries.hasNext()) return true;
+                    entries.next();
+                }
+                return false;
+            }
+        }
+
+        private void refreshDailyCalendars() {
+            verifyEpoch();
+            Instant now = clock.instant();
+            var batch = new java.util.ArrayList<org.apache.kafka.streams.KeyValue<String, byte[]>>();
+            try (var entries = calendarWatches.range(calendarCursor, null)) {
+                while (entries.hasNext() && batch.size() < 16) {
+                    var entry = entries.next();
+                    if (!entry.key.equals(calendarCursor)) batch.add(entry);
+                }
+                calendarCursor = entries.hasNext() ? batch.getLast().key : null;
+            }
+            for (var entry : batch) {
+                var watch = read(entry.value, CalendarWatch.class);
+                var job = watch.job();
+                var daily = job.daily();
+                if (!daily.marketCut().isAfter(now.minus(VolatilityCutWork.revisionRetention()))) {
+                    calendarWatches.delete(entry.key);
+                } else if (!watch.nextCheck().isAfter(now)) {
+                    var refreshed = new CandleEvidenceControl.DailyRequest(daily.instrument(), daily.provider(), daily.segment(),
+                            daily.endDate(), daily.marketCut(), daily.count(), now);
+                    var request = new CandleEvidenceControl.Job(job.route(), job.partition(), fingerprint, null, refreshed);
+                    send("candle-evidence-v1", job.route(), request, now.toEpochMilli());
+                    calendarWatches.put(entry.key, encode(new CalendarWatch(request, now.plus(CALENDAR_RECHECK))));
+                }
             }
         }
 
@@ -856,18 +914,27 @@ final class ShadowTopology {
             var job = result.job();
             var q = job.daily();
             var now = clock.instant();
-            if (!"COMPLETE".equals(result.status())) {
+            if (result.acquiredAt() == null || result.acquiredAt().isBefore(q.knownBy())) {
+                throw new IllegalArgumentException("Calendar evidence predates request");
+            }
+            boolean complete = "COMPLETE".equals(result.status());
+            if (result.evidence() == null || !complete && !"UNAVAILABLE".equals(result.status())) {
                 dailyUnavailable(q, "DAILY_CALENDAR_" + result.status());
                 return;
             }
             var document = result.evidence();
             var covered = document.path("coveredDays");
             var sessionDays = document.path("sessions");
-            if (!q.segment().equals(document.path("segment").asText()) || !q.endDate().toString().equals(document.path("endDate").asText())
+            if (!result.status().equals(document.path("status").asText())
+                    || !q.segment().equals(document.path("segment").asText()) || !q.endDate().toString().equals(document.path("endDate").asText())
                     || !q.knownBy().equals(Instant.parse(document.path("knownBy").asText()))
-                    || !covered.isArray() || covered.isEmpty() || covered.size() > 64
-                    || !sessionDays.isArray() || sessionDays.size() != q.count()) {
+                    || !covered.isArray() || covered.size() > 64 || complete && covered.isEmpty()
+                    || !sessionDays.isArray() || sessionDays.size() != (complete ? q.count() : 0)) {
                 throw new IllegalArgumentException("Invalid verified session response");
+            }
+            if (covered.isEmpty()) {
+                dailyUnavailable(q, "DAILY_CALENDAR_UNAVAILABLE");
+                return;
             }
             var expectedDate = q.endDate().minusDays(covered.size() - 1L);
             var zone = java.time.ZoneId.of("Asia/Kolkata");
@@ -883,7 +950,7 @@ final class ShadowTopology {
                 evidence.add(id);
                 if (recorded.isAfter(latestEvidence)) latestEvidence = recorded;
                 if (!"CLOSED".equals(day.path("type").asText())) {
-                    if (slots.size() >= q.count() || !day.equals(sessionDays.get(slots.size()))
+                    if (slots.size() >= q.count() || complete && !day.equals(sessionDays.get(slots.size()))
                             || !java.util.Set.of("REGULAR", "SPECIAL").contains(day.path("type").asText())) {
                         throw new IllegalArgumentException("Unattested trading session");
                     }
@@ -896,18 +963,25 @@ final class ShadowTopology {
                 }
                 expectedDate = expectedDate.plusDays(1);
             }
-            if (slots.size() != q.count() || !slots.getLast().end().equals(q.marketCut())) {
-                dailyUnavailable(q, "DAILY_CALENDAR_CUT_MISMATCH");
+            var anchorDay = covered.get(covered.size() - 1);
+            boolean contradicted = "CLOSED".equals(anchorDay.path("type").asText())
+                    || !q.marketCut().equals(Instant.parse(anchorDay.path("end").asText()));
+            if (!contradicted && !complete) {
+                dailyUnavailable(q, "DAILY_CALENDAR_UNAVAILABLE");
                 return;
             }
             var policies = volatilityPolicies.getOrDefault(q.instrument(), List.of());
-            var anchor = references.bindingAt(q.instrument(), q.provider(), slots.getLast().start(), q.knownBy());
-            if (anchor == null) return;
-            String bucketKey = candleKey(job.route() + "/" + q.instrument(), anchor, "ONE_DAY");
             var known = result.acquiredAt();
             var candles = new java.util.ArrayList<CanonicalObservation>();
             var disputes = new java.util.TreeMap<Instant, Integer>();
-            collectCandles(bucketKey, slots, known, candles, disputes);
+            if (contradicted) slots.clear();
+            else {
+                if (slots.size() != q.count()) throw new IllegalArgumentException("Calendar session count differs");
+                var anchor = references.bindingAt(q.instrument(), q.provider(), slots.getLast().start(), q.knownBy());
+                if (anchor == null) return;
+                String bucketKey = candleKey(job.route() + "/" + q.instrument(), anchor, "ONE_DAY");
+                collectCandles(bucketKey, slots, known, candles, disputes);
+            }
             for (var policy : policies) {
                 if (policy.bars() != q.count() || !"ONE_DAY".equals(policy.timeFrame())) continue;
                 var request = new com.qfae.volatility.realized.PointInTimeVolatility.Request(q.instrument(), q.provider(),

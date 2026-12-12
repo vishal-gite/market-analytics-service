@@ -1,5 +1,10 @@
 # Changelog
 
+## Prompt 10.1-F2 closure
+
+- Recheck retained daily calendar evidence, discover exact-date historical rate corrections, and preserve a newer active rate while replaying affected cuts.
+- Reconcile certified IV sample dependencies and fence stale comparisons through V18. Exercise managed correction after a Kafka ownership handoff.
+
 ## Prompt 10.1-F2
 
 - Reprice retained managed-reference cuts from their original captured observations after a verified rate correction. Publish scope-bound successors and withdrawals with original predecessor lineage.

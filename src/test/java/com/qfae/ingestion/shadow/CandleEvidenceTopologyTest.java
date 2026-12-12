@@ -134,13 +134,51 @@ class CandleEvidenceTopologyTest {
             assertThat(successor.supersedesEventId()).isEqualTo(initial.eventId());
             assertThat(successor.payload().closeToClose().annualVolatility())
                     .isCloseTo(expectedDailyVol(100, 103, 102), offset(1e-14));
+
+            clock.advance(Duration.ofMinutes(5));
+            driver.advanceWallClockTime(Duration.ofMinutes(5));
+            var recheck = requests.readValuesToList().stream().map(this::readJob)
+                    .filter(work -> work.daily().endDate().equals(dates.getLast())).findFirst().orElseThrow();
+            assertThat(recheck.daily().knownBy()).isEqualTo(clock.instant());
+            assertThat(recheck.daily().marketCut()).isEqualTo(job.daily().marketCut());
+            var revisedCalendar = active.deepCopy().put("status", "UNAVAILABLE")
+                    .put("knownBy", recheck.daily().knownBy().toString());
+            revisedCalendar.putArray("sessions");
+            var days = revisedCalendar.withArray("coveredDays");
+            ((ObjectNode) days.get(days.size() - 1)).put("type", "CLOSED").putNull("start").putNull("end")
+                    .put("recordedAt", clock.instant().minusSeconds(1).toString()).put("evidenceId", UUID.randomUUID().toString());
+            evidence(responses, recheck, "UNAVAILABLE", revisedCalendar);
+            var withdrawn = JSON.readValue(realized.readValue(), VolatilityCutWork.Envelope.class);
+            assertThat(withdrawn.supersedesEventId()).isEqualTo(successor.eventId());
+            assertThat(withdrawn.knowledgeCut()).isAfter(successor.knowledgeCut());
+            assertThat(withdrawn.payload().closeToClose()).isNull();
+            evidence(responses, recheck, "UNAVAILABLE", revisedCalendar);
+            assertThat(realized.isEmpty()).isTrue();
+        }
+    }
+
+    private final TestClock clock = new TestClock();
+
+    private static final class TestClock extends Clock {
+        private Instant time = NOW;
+        @Override public java.time.ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(java.time.ZoneId zone) { return Clock.fixed(time, zone); }
+        @Override public Instant instant() { return time; }
+        void advance(Duration interval) { time = time.plus(interval); }
+    }
+
+    private CandleEvidenceControl.Job readJob(byte[] value) {
+        try {
+            return JSON.readValue(value, CandleEvidenceControl.Job.class);
+        } catch (java.io.IOException invalid) {
+            throw new AssertionError(invalid);
         }
     }
 
     private TopologyTestDriver launch(ReferenceSnapshot reference, String frame, double periods, String... sources) {
         var coordinator = new ChainCutCoordinator(new com.qfae.pricing.service.AlignedOptionValuation(
                 new com.qfae.pricing.iv.BrentImpliedVolatilitySolver(100, 1e-7, .0001, 5)));
-        var topology = new ShadowTopology(JSON, reference, plan, topics, Clock.fixed(NOW, ZoneOffset.UTC),
+        var topology = new ShadowTopology(JSON, reference, plan, topics, clock,
                 new SimpleMeterRegistry(), "f1-test", 8, Duration.ofMinutes(1)).buildCuts(cuts, coordinator,
                 List.of(), List.of(new VolatilityCutWork.Policy(CALL, frame, 3, periods)), false, true, sources);
         var settings = new Properties();
@@ -157,8 +195,8 @@ class CandleEvidenceTopologyTest {
     private void evidence(TestInputTopic<String, byte[]> topic, CandleEvidenceControl.Job job,
                           String status, com.fasterxml.jackson.databind.JsonNode payload) throws Exception {
         var headers = new RecordHeaders().add(ShadowTopology.EVIDENCE_HEADER, new byte[]{1});
-        var result = new CandleEvidenceControl.Result(job, status, payload, NOW);
-        topic.pipeInput(new TestRecord<>(job.route(), JSON.writeValueAsBytes(result), headers, NOW));
+        var result = new CandleEvidenceControl.Result(job, status, payload, clock.instant());
+        topic.pipeInput(new TestRecord<>(job.route(), JSON.writeValueAsBytes(result), headers, clock.instant()));
     }
 
     private ObjectNode bar(Instant from, Instant to, String frame, int close) throws Exception {

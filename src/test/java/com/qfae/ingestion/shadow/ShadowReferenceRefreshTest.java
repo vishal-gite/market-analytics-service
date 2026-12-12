@@ -79,7 +79,7 @@ class ShadowReferenceRefreshTest {
                 "V9__shadow_chain_revision_views.sql", "V10__shadow_chain_as_of_reads.sql",
                 "V12__immutable_shadow_contract_observations.sql", "V13__shadow_current_contract_expiry.sql",
                 "V14__shadow_reference_authority.sql", "V16__shadow_scope_authority.sql",
-                "V17__shadow_reference_correction_work.sql")) {
+                "V17__shadow_reference_correction_work.sql", "V18__historical_rate_revision_lookup.sql")) {
             jdbc.execute(Files.readString(Path.of("src/main/resources/db/migration", migration)));
         }
         var underlying = UUID.randomUUID();
@@ -101,6 +101,7 @@ class ShadowReferenceRefreshTest {
         var json = ShadowFoundationTest.JSON;
         json.writeValue(manifestFile.toFile(), deployment);
         var revision = new AtomicInteger(1);
+        var newerObservation = new AtomicBoolean(false);
         var down = new AtomicBoolean(false);
         var authenticated = new AtomicInteger();
         var server = com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -111,9 +112,12 @@ class ShadowReferenceRefreshTest {
             String path = exchange.getRequestURI().getPath();
             var response = json.createObjectNode();
             if (path.contains("/risk-free-rate/")) {
-                var reading = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(rate(revision.get(), "6." + revision.get()));
+                boolean current = newerObservation.get() && !path.contains("/observations/");
+                var selectedDate = date.minusDays(current ? 1 : 2).toString();
+                var reading = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(current ? rate(1, "7.1")
+                        : rate(revision.get(), "6." + revision.get()));
                 reading.put("availabilityTimestamp", now.minusSeconds(1800).toString())
-                        .put("observationDate", date.minusDays(1).toString()).put("effectiveDate", date.minusDays(1).toString());
+                        .put("observationDate", selectedDate).put("effectiveDate", selectedDate);
                 response.put("availabilityStatus", "AVAILABLE").set("observation", reading);
             } else if (path.contains("/calendar/")) {
                 response.put("date", date.toString()).put("segment", "NSE_FNO").put("isTradingDay", true).put("tradingEnd", "15:30");
@@ -190,6 +194,24 @@ class ShadowReferenceRefreshTest {
                 assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_reference_withdrawal WHERE published_at IS NOT NULL",
                         Integer.class)).isEqualTo(2);
                 assertThat(authenticated.get()).isEqualTo(14);
+
+                down.set(false);
+                newerObservation.set(true);
+                refresh.refresh();
+                var latestRef = jdbc.queryForObject("SELECT evidence_id FROM shadow_reference_head", String.class);
+                revision.set(3);
+                refresh.refresh();
+                refresh.refresh();
+                assertThat(jdbc.queryForObject("SELECT evidence_id FROM shadow_reference_head", String.class)).isEqualTo(latestRef);
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_reference_evidence", Integer.class)).isEqualTo(4);
+                var late = json.readValue(reader.poll(Duration.ofSeconds(6)).iterator().next().value(),
+                        ChainCutCoordinator.ReferenceRevision.class);
+                assertThat(late.historicalContracts()).containsExactly(option);
+                assertThat(late.previousRateReference()).isEqualTo(replacement.carry().rateRef());
+                assertThat(late.replacement().rate()).isEqualTo(.063);
+                assertThat(late.replacement().ivHistoryReference()).isEqualTo(late.previousHistoryReference());
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM shadow_reference_withdrawal WHERE correction IS NOT NULL", Integer.class))
+                        .isEqualTo(2);
             } finally {
                 meter.close();
             }

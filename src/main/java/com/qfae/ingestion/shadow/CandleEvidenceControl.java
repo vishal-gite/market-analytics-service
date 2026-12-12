@@ -106,6 +106,9 @@ class CandleEvidenceControl {
                 try {
                     var response = read(job);
                     Instant acquired = Instant.now();
+                    if (job.daily() != null && response != null && "UNAVAILABLE".equals(response.path("status").asText())) {
+                        return new Result(job, "UNAVAILABLE", response, acquired);
+                    }
                     if (response != null && "COMPLETE".equals(response.path("status").asText())) {
                         if (job.daily() != null) return new Result(job, "COMPLETE", response, acquired);
                         if (job.request().equals(json.treeToValue(response.path("request"), Request.class))) {
